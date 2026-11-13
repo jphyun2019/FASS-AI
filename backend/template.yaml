@@ -107,7 +107,36 @@ Resources:
       KeySchema:
         - { AttributeName: device_id, KeyType: HASH }
 
+  # Hosts the static test website. Objects are world-readable over HTTPS at
+  # the bucket's own URL; the page holds no secrets.
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: PublicReadWebsite
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "${WebBucket.Arn}/*"
+
 Outputs:
+  WebBucketName:
+    Value: !Ref WebBucket
+  WebUrl:
+    Description: Test website
+    Value: !Sub "https://${WebBucket.RegionalDomainName}/index.html"
   ApiUrl:
     Description: Base URL of the API (append /v1/...)
     Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"

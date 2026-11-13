@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Campus occupancy: test page</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Campus occupancy <span class="muted">raw readings</span></h1>
+    <div class="status">
+      <span id="status" role="status">Loading…</span>
+      <button id="refresh" type="button">Refresh now</button>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <h2>Overview</h2>
+      <p class="muted">Latest reading per device. Select a row to see its detail below.</p>
+      <div class="scroll">
+        <table id="overview">
+          <thead>
+            <tr>
+              <th>Device</th><th>Location</th><th>Last upload</th>
+              <th class="num">BLE total</th><th class="num">BLE strong</th>
+              <th class="num">Sound avg (dBFS)</th><th class="num">Background (dBFS)</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>Health</h2>
+      <p class="muted">Upload gaps are counted from <code>seq</code> over the last 24 hours. The rest is from the latest reading.</p>
+      <div class="scroll">
+        <table id="health">
+          <thead>
+            <tr>
+              <th>Device</th><th class="num">Readings (24 h)</th><th class="num">Upload gaps</th>
+              <th class="num">Missed readings</th><th class="num">WiFi (dBm)</th>
+              <th class="num">Awake (ms)</th><th class="num">Upload failures</th><th>Firmware</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="detail" hidden>
+      <h2>Device detail: <span id="detail-name"></span></h2>
+
+      <div class="controls">
+        <div class="segmented" role="group" aria-label="Time range">
+          <button type="button" data-hours="6" aria-pressed="true">6 hours</button>
+          <button type="button" data-hours="24" aria-pressed="false">24 hours</button>
+          <button type="button" data-hours="168" aria-pressed="false">7 days</button>
+        </div>
+        <label><input type="checkbox" id="hide-invalid"> Hide readings flagged invalid</label>
+        <span class="muted" id="detail-count"></span>
+      </div>
+
+      <div class="charts">
+        <figure>
+          <figcaption>BLE devices seen per scan</figcaption>
+          <div class="chart"><canvas id="chart-ble"></canvas></div>
+        </figure>
+        <figure>
+          <figcaption>Sound level (dBFS, relative to microphone maximum)</figcaption>
+          <div class="chart"><canvas id="chart-sound"></canvas></div>
+        </figure>
+      </div>
+      <p class="muted">A red ✕ marks a reading the server flagged invalid. Hover a point for its values and flags.</p>
+
+      <div class="columns">
+        <div>
+          <h3>Last payload</h3>
+          <pre id="raw"></pre>
+        </div>
+        <div>
+          <h3>Edit location</h3>
+          <form id="edit" autocomplete="off">
+            <label>Location <input name="location" maxlength="200"></label>
+            <label>Building <input name="building" maxlength="200"></label>
+            <label>Latitude <input name="lat" inputmode="decimal"></label>
+            <label>Longitude <input name="lon" inputmode="decimal"></label>
+            <label>Notes <input name="notes" maxlength="200"></label>
+            <label>Admin key <input name="key" type="password" autocomplete="off" required></label>
+            <button type="submit">Save location</button>
+            <p id="edit-result" role="status" class="muted">The admin key is sent with this request only and is not saved.</p>
+          </form>
+
+          <h3>Download</h3>
+          <p class="links">
+            <a id="csv-device" class="button" href="#">CSV for this device</a>
+            <a id="csv-all" class="button" href="#">CSV for all devices</a>
+          </p>
+          <p class="muted">Each download holds at most the 5,000 most recent readings per device.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
+          integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC"
+          crossorigin="anonymous"></script>
+  <script src="app.js"></script>
+</body>
+</html>
