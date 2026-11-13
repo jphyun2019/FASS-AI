@@ -1,0 +1,27 @@
+{
+  "device_id": "xiao-a1b2c3",
+  "fw": "0.1.0",
+  "seq": 1234,
+  "age_s": 0,
+  "interval_s": 300,
+  "ble": {
+    "scan_ms": 10000,
+    "total": 42,
+    "strong": 11,
+    "random_addr": 35,
+    "rssi_threshold": -70,
+    "overflow": false
+  },
+  "sound": {
+    "sample_ms": 10000,
+    "avg_dbfs": -41.2,
+    "background_dbfs": -47.5,
+    "peak_dbfs": -22.1,
+    "std_db": 3.4
+  },
+  "sys": {
+    "wifi_rssi": -61,
+    "awake_ms": 14800,
+    "upload_failures": 0
+  }
+}

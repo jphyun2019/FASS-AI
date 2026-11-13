@@ -1,0 +1,386 @@
+# Campus Occupancy: Design Doc and Implementation Plan (Phase 1)
+
+Nov 13, 2026 · @Jonathan Hyun
+
+## 1. Scope
+
+Phase 1 gets real sensor numbers from five modules onto a web page, end to end, with no model in between.
+
+| In phase 1 | Deferred or dropped |
+| --- | --- |
+| Firmware for the XIAO ESP32S3 Sense: Bluetooth (BLE) device counts and sound level features | Camera person detection |
+| One build that flashes to all five boards | WiFi CSI |
+| AWS backend: ingest endpoint, storage, read API | ML models, busyness score, per-location baseline normalization |
+| Test website showing raw readings per device | Mobile app and campus map |
+| A device simulator so backend and website can be built before hardware works | Ground-truth label collection tooling |
+|  | WiFi sniffing and any MAC tracking (dropped, not planned) |
+
+Backend processing in phase 1 is limited to validation and outlier flagging. Readings are stored raw so later smoothing and normalization can be changed without losing data.
+
+## 2. Decisions and remaining risks
+
+The main design choices were settled on Nov 13, 2026. The battery module is now the largest risk.
+
+| Topic | Decision |
+| --- | --- |
+| Device counting | BLE advertisements only. No WiFi sniffing and no MAC tracking |
+| Backend | Serverless: API Gateway, Lambda, DynamoDB |
+| Power | Battery only, deep sleep between readings |
+| Reading interval | Every 5 minutes |
+| AWS account | Jonny's personal account |
+| Battery | 1,200 mAh USB-C rechargeable LiPo module with 3.3 V and 5 V outputs |
+
+**2.1 Privacy.** A Bluetooth address identifies a person's device, so the design keeps the proposal's promise that only numbers are uploaded. Addresses live only in RAM for the 10 second scan and are wiped before upload. No address, hashed or not, is uploaded, logged in production builds, or stored. Debug builds print counts and signal strength only.
+
+**2.2 Battery module and deep sleep.** Many battery modules with a regulated USB output switch themselves off when the load falls below a few tens of milliamps. A board in deep sleep draws far less than that. If this module behaves that way, the board loses power during sleep and never wakes. This must be tested in step 4, before any sleep code is written. Section 4.6 lists the fallbacks.
+
+**2.3 BLE counts are a proxy.** Phones rotate their Bluetooth address every several minutes, and one person may carry several advertising devices (phone, watch, earbuds). Within a 10 second scan each device still counts once, so the number tracks activity, but it is not a head count. The payload records how many addresses are random-type so this can be studied later.
+
+**2.4 Campus WiFi.** Dukeblue uses enterprise login, which is awkward on an ESP32. DukeOpen is the unsecured network meant for devices that cannot join Dukeblue, and each device must be registered before first use ([Duke OIT](https://oit.duke.edu/service/dukeopen-network/)). Registration is by MAC address through [DukeReg](https://oit.duke.edu/help/articles/kb0013090/). Plan: register all five boards, and build against a phone hotspot first so firmware work is not blocked. Not yet confirmed: that DukeOpen has coverage in each target room and lets a device POST to AWS.
+
+**2.5 One radio.** WiFi and Bluetooth share a single 2.4 GHz radio and take turns ([Espressif coexistence guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-guides/coexist.html)). The firmware finishes the BLE scan and shuts Bluetooth down before it starts WiFi for the upload.
+
+**2.6 ML on a serverless backend.** The planned models (GMM, k-means, linear regression, SVM, gradient boosting) are small. Training happens in a notebook from the CSV export, and the saved model is scored in a Lambda. Lambda limits (15 minutes per run, no GPU) do not affect models of this size.
+
+## 3. Architecture
+
+Data moves in one direction, from module to web page, in five hops.
+
+1. **Module** wakes on a timer, scans BLE while sampling sound and reduces everything to about 10 numbers.
+2. **Upload**: the module joins WiFi and sends one JSON document by HTTPS POST with an API key header.
+3. **Ingest Lambda** (behind API Gateway) checks the key, validates the fields, stamps the server time, flags out-of-range values, and writes the reading to DynamoDB.
+4. **Read API Lambda** serves the device list, latest readings, and time series as JSON.
+5. **Test website** (one static page) polls the read API every 60 seconds and draws tables and charts.
+
+Design choices that follow from this:
+
+- **HTTPS POST, not MQTT.** AWS IoT Core needs a certificate per device. A shared API key over HTTPS is enough for five modules and is easy to test with curl.
+- **Server-side timestamps.** The module has no clock after deep sleep. The server stamps each reading on arrival, minus an `age_s` field for readings that were buffered after a failed upload.
+- **One firmware build.** Each board derives its ID from its factory MAC address. Location names live in the backend, so moving a module needs no reflash.
+- **Simulator first.** A script posts fake readings in the real format, so the backend and website can be finished and tested before any board works.
+
+## 4. Firmware design
+
+Each module runs one short cycle every 5 minutes (configurable) and sleeps the rest of the time. A cycle takes about 15 seconds.
+
+**Toolchain.** PlatformIO with the Arduino-ESP32 core, board `seeed_xiao_esp32s3`, and NimBLE-Arduino for BLE scanning. PlatformIO runs from the command line, so Claude Code can build and flash with `pio run -t upload`.
+
+### 4.1 Wake cycle
+
+| Phase | Duration | Radio | What happens |
+| --- | --- | --- | --- |
+| 1. BLE scan + sound | 10 s | Bluetooth | Passive BLE scan and microphone sampling run together |
+| 2. Upload | 3 to 6 s | WiFi | Bluetooth off, join network, HTTPS POST, read response |
+| 3. Deep sleep | rest of interval | Off | Timer wake after `interval_s` minus time spent awake |
+
+All durations and the interval are constants in `config.h`.
+
+### 4.2 BLE scan
+
+- Passive scan (the module never transmits), duplicates filtered per address.
+- For each address seen, keep the strongest RSSI and whether the address type is random.
+- Output: `total` unique addresses, `strong` count at or above the RSSI threshold (default -70 dBm), `random_addr` count.
+- The -70 dBm threshold for "likely in the same room" is a starting guess. It needs tuning per room.
+
+Addresses are held in a fixed 500-entry table in RAM that is cleared before upload. If it fills, the payload sets `overflow: true`.
+
+### 4.3 Sound
+
+- The onboard PDM microphone is on GPIO42 (clock) and GPIO41 (data), read through I2S at 16 kHz, 16-bit mono ([Seeed wiki](https://wiki.seeedstudio.com/xiao_esp32s3_sense_mic/)).
+- The first 300 ms after mic start are discarded. The rest is cut into 125 ms frames and each frame is reduced to one level in dBFS. Audio samples are overwritten frame by frame and never stored.
+- Output: `avg_dbfs` (energy average), `background_dbfs` (10th percentile frame), `peak_dbfs`, `std_db` (spread across frames).
+- Values are dBFS, relative to the microphone's maximum, not calibrated decibels. That is fine for a relative score. A real dB SPL figure needs a calibration against a reference meter.
+
+### 4.4 Upload and failure handling
+
+- Device ID is `xiao-` plus the last 6 hex digits of the factory MAC.
+- WiFi channel and access point address are cached in RTC memory to shorten reconnects.
+- Connect timeout 8 s, HTTP timeout 8 s. On failure the reading goes into a small ring buffer in RTC memory (8 readings) and is sent on the next successful wake with its `age_s`.
+- Every payload carries `seq`, a counter that survives deep sleep, so gaps are visible on the server.
+
+### 4.5 Configuration and flashing
+
+- `secrets.h` (git-ignored) holds WiFi SSID, optional password, API URL, and API key. `secrets.example.h` is committed.
+- All five boards get the same binary. `scripts/flash.sh` builds once and uploads to whichever board is plugged in, then prints its device ID and MAC (needed for DukeReg).
+- A `DEV_MODE` build flag replaces deep sleep with a plain delay and keeps serial output on. Without it, the USB serial port disappears each time the board sleeps, which makes debugging painful.
+- A board in deep sleep will not accept a flash. Hold the BOOT button while plugging it in to force download mode.
+
+### 4.6 Battery
+
+The batteries are 1,200 mAh USB-C LiPo modules with regulated 3.3 V and 5 V outputs. At about 15 seconds awake per 5 minute cycle and roughly 100 mA while awake, a module should last about 6 days on paper, assuming a 15% conversion loss. None of this is measured yet.
+
+Two properties of this kind of module can break that estimate:
+
+- **Auto shut-off.** If the module turns its output off under light load, the board dies during its first deep sleep. Check this in step 4.
+- **Standby draw.** The module's converter uses power while the board sleeps, and that can exceed the board's own sleep current.
+
+If the module shuts off under light load, the fallbacks in order of preference are:
+
+1. Use the module's 3.3 V output, if that rail stays on at low load.
+2. Wire a bare LiPo cell to the battery pads on the back of the board, which has its own charging circuit.
+3. Replace deep sleep with light sleep and a small keep-alive load, and accept a much shorter runtime.
+
+## 5. Data contract
+
+Every upload is one JSON document of this shape. Firmware, simulator, backend, and website all work from the same schema file (`docs/payload.schema.json`).
+
+```json
+{
+  "device_id": "xiao-a1b2c3",
+  "fw": "0.1.0",
+  "seq": 1234,
+  "age_s": 0,
+  "interval_s": 300,
+  "ble": {
+    "scan_ms": 10000,
+    "total": 42,
+    "strong": 11,
+    "random_addr": 35,
+    "rssi_threshold": -70,
+    "overflow": false
+  },
+  "sound": {
+    "sample_ms": 10000,
+    "avg_dbfs": -41.2,
+    "background_dbfs": -47.5,
+    "peak_dbfs": -22.1,
+    "std_db": 3.4
+  },
+  "sys": {
+    "wifi_rssi": -61,
+    "awake_ms": 14800,
+    "upload_failures": 0
+  }
+}
+```
+
+Rules:
+
+- The server adds `ts` (arrival time minus `age_s`) and `valid`. The device never sends a timestamp.
+- Scan durations and thresholds travel with every reading, so readings taken with different settings can be told apart later.
+- No field may contain a Bluetooth address or any value derived from one.
+- New fields may be added. Existing fields are not renamed or removed without bumping `fw` and the schema version.
+
+## 6. AWS backend
+
+The backend is four AWS services defined in one AWS SAM template, deployed with `sam deploy` to `us-east-1`.
+
+| Service | Role |
+| --- | --- |
+| API Gateway (HTTP API) | Public HTTPS endpoint, routes, CORS for the website |
+| Lambda `ingest` (Python) | Authenticates, validates, flags, and stores each upload |
+| Lambda `api` (Python) | Serves read endpoints and device metadata updates |
+| DynamoDB | `readings` and `devices` tables, on-demand billing |
+| S3 | Hosts the static test website |
+
+### 6.1 Storage
+
+| Table | Partition key | Sort key | Contents |
+| --- | --- | --- | --- |
+| `readings` | `device_id` | `ts` (epoch milliseconds) | The full payload, plus `received_at`, `valid`, `flags` |
+| `devices` | `device_id` | none | Location name, building, latitude, longitude, notes, `last_seen`, latest reading |
+
+The `devices` row is updated on every upload, so the website's overview needs one small read instead of a query per device. A device that uploads for the first time gets a row automatically with the location left blank.
+
+### 6.2 Processing in phase 1
+
+- **Auth:** the `x-api-key` header must match the device key held in a Lambda environment variable. One shared key for all modules.
+- **Validation:** required fields present, types correct, per the schema. A failed payload gets a 400 and is not stored.
+- **Outlier flagging:** values outside plausible ranges (negative counts, counts above the 500-entry table size, sound above 0 dBFS) set `valid: false` with a reason in `flags`. The reading is still stored.
+- **Duplicates:** a repeated `device_id` + `seq` is ignored, so a retry after a lost response does not create a second row.
+
+Smoothing and per-location baseline normalization are not built yet. They will be added as a separate step that reads from `readings`, so nothing in phase 1 needs to change.
+
+### 6.3 Cost and safety
+
+- Load is about 1,440 uploads a day and under 200,000 stored readings over a semester. This should fit inside AWS free allowances, but check the account's billing page, since free tier terms depend on when the account was created.
+- Set a $5 monthly budget alert on day one.
+- Keys are passed as deploy parameters and never committed. Two keys: device (upload) and admin (edit device metadata).
+- Read endpoints are open in phase 1. They expose only aggregate counts and sound levels. Add a read key before sharing the URL widely.
+
+## 7. API
+
+Six endpoints under `/v1`. The mobile app will later use the same read endpoints as the test website.
+
+| Method and path | Auth | Purpose |
+| --- | --- | --- |
+| `POST /v1/readings` | Device key | Upload one reading (section 5 payload). Returns `201` with the server `ts` |
+| `GET /v1/devices` | None | All devices with location, `last_seen`, and latest reading |
+| `GET /v1/devices/{id}/readings` | None | Time series for one device. Query: `from`, `to` (epoch ms), `limit` (default 500), `include_invalid` |
+| `GET /v1/readings.csv` | None | Same data as CSV for one device or all, for analysis and later model training |
+| `PUT /v1/devices/{id}` | Admin key | Set location name, building, coordinates, notes |
+| `GET /v1/health` | None | Returns `{"ok": true}` and the deployed version |
+
+Example response from `GET /v1/devices`:
+
+```json
+{
+  "devices": [
+    {
+      "device_id": "xiao-a1b2c3",
+      "location": "Perkins 1st floor",
+      "lat": 36.0024,
+      "lon": -78.9385,
+      "last_seen": 1794585600000,
+      "stale": false,
+      "latest": { "ble": { "total": 42, "strong": 11 }, "sound": { "avg_dbfs": -41.2, "background_dbfs": -47.5 } }
+    }
+  ]
+}
+```
+
+`stale` is true when `last_seen` is older than twice the device's `interval_s`. Errors use `{"error": "<code>", "message": "..."}` with status 400, 401, or 404. The location and coordinates above are placeholders.
+
+## 8. Test website
+
+One static page (plain HTML and JavaScript, Chart.js from a CDN, no build step) that shows exactly what the modules sent.
+
+- **Overview table:** one row per device with location, time since last upload, a stale marker, and the latest BLE total and strong counts, and sound average and background.
+- **Device detail:** two time-series charts (BLE counts, sound levels) with a 6 hour, 24 hour, or 7 day range. Readings flagged invalid are drawn in a different marker and can be hidden.
+- **Health strip:** per device, the upload gap count from `seq`, WiFi signal strength, awake time, and upload failures. This is what tells you a module is dying before it goes silent.
+- **Raw view:** the last payload as JSON, for checking firmware changes.
+- **Edit location:** a small form that calls `PUT /v1/devices/{id}`, asking for the admin key each time and not saving it.
+- **CSV download** button and auto-refresh every 60 seconds.
+
+The API base URL is one constant at the top of `app.js`. The page works opened from disk during development and from the S3 bucket once deployed.
+
+## 9. Repo layout
+
+One repository with three independent parts, so teammates can work on firmware, backend, and website without touching each other's files.
+
+```text
+campus-occupancy/
+  CLAUDE.md                  project rules for Claude Code (section 12)
+  README.md                  setup, deploy, and flash instructions
+  docs/
+    design.md                export of this document
+    payload.schema.json      the data contract
+    sample_payload.json
+  firmware/
+    platformio.ini
+    include/
+      config.h               interval, scan durations, thresholds
+      secrets.example.h      template for the git-ignored secrets.h
+    src/
+      main.cpp               wake cycle
+      ble_scan.cpp / .h
+      sound.cpp / .h
+      features.cpp / .h      pure math: dBFS, percentiles, unique-address table
+      uploader.cpp / .h      WiFi connect, HTTPS POST
+      rtc_store.cpp / .h     seq counter, retry buffer, cached WiFi channel
+    test/                    host-side unit tests for features.cpp
+  backend/
+    template.yaml            AWS SAM stack
+    src/
+      ingest/app.py
+      api/app.py
+      common/schema.py, store.py
+    tests/
+    scripts/
+      simulate_devices.py    posts fake readings for 5 devices
+      set_location.py
+  web/
+    index.html
+    app.js
+    style.css
+  scripts/
+    flash.sh                 build, upload, print device ID and MAC
+    deploy.sh                sam build + deploy, sync web/ to S3
+```
+
+`features.cpp` holds no hardware calls, so its math can be unit-tested on a laptop without a board.
+
+## 10. Implementation plan
+
+Nine steps, each ending in a check a person can run. Claude Code should stop after each step, show the result, and wait for a go-ahead. The backend comes first so every firmware step has somewhere real to send data.
+
+**Before step 1 (people, not Claude Code):**
+
+- [ ] Install the AWS CLI and SAM CLI and configure credentials for the personal AWS account on the machine Claude Code runs on
+- [ ] Set a $5 AWS budget alert
+- [ ] Install PlatformIO and confirm one board shows up over USB
+- [ ] Pick the five locations
+
+| Step | What gets built | Done when |
+| --- | --- | --- |
+| 1. Scaffold and contract | Repo layout, `CLAUDE.md`, payload schema, sample payload | The sample payload validates against the schema in a test |
+| 2. Backend | SAM stack, both tables, ingest and read Lambdas, unit tests, `simulate_devices.py` | `curl` POST returns 201, `GET /v1/devices` shows it, a bad key returns 401, a bad payload returns 400 |
+| 3. Test website | Overview, charts, health strip, raw view, CSV, deployed to S3 | The simulator runs for 10 minutes and five fake devices appear with moving charts |
+| 4. Board bring-up, sound, battery check | PlatformIO project, device ID print, mic sampling, sound features over serial in `DEV_MODE`. A 20-line sleep test: blink, deep sleep 60 s, repeat, run from the battery module | Quiet room versus clapping changes `avg_dbfs` and `std_db` in the expected direction. The board keeps waking on battery for 30 minutes, or the module is confirmed to shut off and a fallback from section 4.6 is chosen |
+| 5. BLE scan | Passive scan, counts by RSSI and address type | Counts roughly match a phone scanner app (nRF Connect) in the same spot, and drop when you move to an empty room |
+| 6. Upload | WiFi connect, HTTPS POST, full payload, tested on a phone hotspot | A real reading from the board appears on the website |
+| 7. Sleep, retries, battery | Deep sleep cycle, RTC retry buffer, `seq`, production build | One board runs 24 hours on battery with no gaps longer than two intervals. Turning the hotspot off for 15 minutes loses no readings. Battery runtime is recorded |
+| 8. Campus network | Register MACs in DukeReg, switch to DukeOpen | The board uploads from at least two target rooms |
+| 9. Deploy five | Flash all boards, set locations through the website, place modules | All five report for 48 hours. Team reviews the charts and tunes the RSSI threshold |
+
+Steps 2 to 3 and steps 4 to 5 do not depend on each other, so two people can run them in parallel. Step 8 has the most outside risk (network coverage and registration), so start the DukeReg registration during step 4.
+
+**After phase 1:** a label entry form for occupancy counts, backend smoothing and baseline normalization, the unsupervised and supervised models, camera and CSI features, and the mobile app.
+
+## 11. Open questions and uncertainties
+
+These are the points where this doc is guessing. None blocks steps 1 to 3.
+
+**Need an answer from the team or course staff**
+
+- [ ] Which five locations?
+- [ ] Does anyone on the course staff need to approve placing modules in libraries? BLE scanning is passive and common, but leaving hardware in a building may need a sign-off.
+- [ ] How does the battery module connect to the board: USB-C cable into the board's port, or wires from its 3.3 V or 5 V pins?
+
+**Need a measurement**
+
+- Whether the battery module keeps its output on while the board is in deep sleep (section 2.2). This decides the power design.
+- Real battery runtime. Awake current, board sleep current with the Sense board attached, and the module's standby draw are all unmeasured.
+- Whether DukeOpen works from an ESP32 in each room and allows HTTPS to AWS.
+- The right RSSI threshold for "in this room". The default of -70 dBm is a guess and will differ between a large reading room and a small lounge.
+- Whether radio activity during the BLE scan raises the microphone's noise floor. If it does, sound sampling moves to its own 5 second phase before the radio starts.
+- Whether a 10 second sound sample every 5 minutes is representative. A short burst of noise can dominate one sample.
+
+**Known gaps in the design**
+
+- Battery level is not reported. The module hands the board a regulated voltage, so the board cannot see how much charge is left. A dead battery will look the same as a network failure on the website. The health strip's last-seen time is the only warning.
+- The firmware uses one shared API key. Anyone who pulls it from a board can post fake readings. Acceptable for a class project, not for anything public.
+- Modules need a case and a mounting plan that keeps the microphone port open. Not covered here.
+
+## 12. Kickoff prompt for Claude Code
+
+Save this document as `docs/design.md` in an empty repo, then start Claude Code there with the prompt below. It also works as the starting content for `CLAUDE.md`.
+
+```text
+Read docs/design.md in full before doing anything. It is the design doc for
+phase 1 of a campus occupancy IoT project: ESP32 firmware (BLE device counts
+and sound levels), a serverless AWS backend, and a test website.
+
+Rules for this project:
+- Follow the implementation plan in section 10 in order. Do one step at a
+  time. At the end of each step, show me what you built and the result of
+  the step's check, then stop and wait for me to confirm before continuing.
+- The payload in section 5 is the contract. Do not rename or remove fields.
+  If you think it needs to change, stop and ask.
+- Bluetooth addresses never leave the device: not in payloads, not in logs,
+  not in production serial output. Counts only. No WiFi sniffing.
+- Never commit secrets. WiFi credentials and API keys go in git-ignored
+  files or deploy parameters.
+- Before running anything that creates or changes AWS resources, or that
+  flashes a board, tell me the exact command and wait for approval.
+- If something in the design will not work with the actual hardware,
+  library versions, or AWS behavior, say so right away. Do not quietly
+  design around it.
+- Keep firmware settings (interval, scan durations, RSSI threshold) in
+  firmware/include/config.h, not scattered in code.
+- Write unit tests for backend handlers and for firmware/src/features.cpp.
+
+Start with step 1: create the repo layout from section 9, CLAUDE.md with
+these rules, docs/payload.schema.json, docs/sample_payload.json, and a
+test that validates the sample against the schema. Then stop.
+```
+
+## Sources
+
+- [Seeed Studio wiki: XIAO ESP32S3 Sense microphone](https://wiki.seeedstudio.com/xiao_esp32s3_sense_mic/) (microphone pins and I2S setup)
+- [Duke OIT: DukeOpen network](https://oit.duke.edu/service/dukeopen-network/) (device network and registration requirement)
+- [Duke OIT: registering a device with DukeReg](https://oit.duke.edu/help/articles/kb0013090/)
+- [Espressif: RF coexistence guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-guides/coexist.html) (shared 2.4 GHz radio)
+- IoT Project Proposal (project file)
+
+Battery figures, AWS cost expectations, and the notes on battery module behavior are from general knowledge and are approximate until measured.

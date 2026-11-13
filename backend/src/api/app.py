@@ -1,0 +1,176 @@
+"""Read endpoints and device metadata updates (design.md section 7)."""
+import csv
+import io
+import os
+from datetime import datetime, timezone
+
+from common import http, store
+
+DEFAULT_LIMIT = 500
+# Keeps responses well under Lambda's 6 MB response limit, including a CSV of
+# all five devices. Use from/to to page through more.
+MAX_LIMIT = 5000
+
+META_TEXT = ("location", "building", "notes")
+META_RANGE = {"lat": 90, "lon": 180}
+
+CSV_COLUMNS = [
+    "device_id", "ts", "time_utc", "received_at", "valid", "flags", "fw", "seq", "age_s", "interval_s",
+    "ble.scan_ms", "ble.total", "ble.strong", "ble.random_addr", "ble.rssi_threshold", "ble.overflow",
+    "sound.sample_ms", "sound.avg_dbfs", "sound.background_dbfs", "sound.peak_dbfs", "sound.std_db",
+    "sys.wifi_rssi", "sys.awake_ms", "sys.upload_failures",
+]
+
+
+class BadRequest(Exception):
+    pass
+
+
+def handler(event, context):
+    route = ROUTES.get(event.get("routeKey"))
+    if route is None:
+        return http.error(404, "not_found", "no such route")
+    try:
+        return route(event)
+    except BadRequest as exc:
+        return http.error(400, "invalid_request", str(exc))
+
+
+def _device_view(row, now):
+    last_seen = row.get("last_seen")
+    interval_s = row.get("interval_s") or 0
+    return {
+        "device_id": row["device_id"],
+        "location": row.get("location"),
+        "building": row.get("building"),
+        "lat": row.get("lat"),
+        "lon": row.get("lon"),
+        "notes": row.get("notes"),
+        "last_seen": last_seen,
+        "interval_s": row.get("interval_s"),
+        "stale": last_seen is None or now - last_seen > 2 * interval_s * 1000,
+        "latest": row.get("latest"),
+    }
+
+
+def _range_params(event, default_limit=DEFAULT_LIMIT):
+    q = event.get("queryStringParameters") or {}
+
+    def integer(name, default=None):
+        if q.get(name) in (None, ""):
+            return default
+        try:
+            return int(q[name])
+        except ValueError:
+            raise BadRequest(f"{name} must be an integer")
+
+    limit = integer("limit", default_limit)
+    if not 1 <= limit <= MAX_LIMIT:
+        raise BadRequest(f"limit must be between 1 and {MAX_LIMIT}")
+    return {
+        "ts_from": integer("from"),
+        "ts_to": integer("to"),
+        "limit": limit,
+        "include_invalid": (q.get("include_invalid") or "").lower() in ("1", "true", "yes"),
+    }
+
+
+def health(event):
+    return http.response(200, {"ok": True, "version": os.environ.get("APP_VERSION", "dev")})
+
+
+def list_devices(event):
+    now = http.now_ms()
+    return http.response(200, {"devices": [_device_view(d, now) for d in store.list_devices()]})
+
+
+def device_readings(event):
+    device_id = event["pathParameters"]["id"]
+    params = _range_params(event)
+    if store.get_device(device_id) is None:
+        return http.error(404, "not_found", f"unknown device {device_id}")
+    readings, truncated = store.query_readings(device_id, **params)
+    return http.response(200, {
+        "device_id": device_id, "count": len(readings),
+        "truncated": truncated,  # true: older readings in the range were left out; narrow from/to
+        "readings": readings,
+    })
+
+
+def _csv_cell(reading, column):
+    value = reading
+    for part in column.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    if column == "flags":
+        return ";".join(value or [])
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return "" if value is None else value
+
+
+def readings_csv(event):
+    params = _range_params(event, default_limit=MAX_LIMIT)  # limit is per device
+    device_id = (event.get("queryStringParameters") or {}).get("device_id")
+    if device_id:
+        if store.get_device(device_id) is None:
+            return http.error(404, "not_found", f"unknown device {device_id}")
+        device_ids = [device_id]
+    else:
+        device_ids = [d["device_id"] for d in store.list_devices()]
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(CSV_COLUMNS)
+    truncated = False
+    for dev in device_ids:
+        readings, cut = store.query_readings(dev, **params)
+        truncated = truncated or cut
+        for r in readings:
+            r["time_utc"] = datetime.fromtimestamp(r["ts"] / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            writer.writerow([_csv_cell(r, c) for c in CSV_COLUMNS])
+    return {
+        "statusCode": 200,
+        "headers": {
+            "content-type": "text/csv; charset=utf-8",
+            "content-disposition": f'attachment; filename="readings-{device_id or "all"}.csv"',
+            # "true" means a device had more than `limit` rows in the range and
+            # its oldest were left out. Page with from/to to get everything.
+            "x-truncated": "true" if truncated else "false",
+        },
+        "body": out.getvalue(),
+    }
+
+
+def put_device(event):
+    if not http.key_matches(event, os.environ.get("ADMIN_API_KEY")):
+        return http.error(401, "unauthorized", "missing or wrong x-api-key")
+    try:
+        body = http.parse_json(http.body_text(event))
+    except ValueError as exc:
+        raise BadRequest(f"invalid JSON: {exc}")
+    if not isinstance(body, dict) or not body:
+        raise BadRequest("body must be a JSON object with at least one field")
+    for name, value in body.items():
+        if name in META_TEXT:
+            if value is not None and not (isinstance(value, str) and len(value) <= 200):
+                raise BadRequest(f"{name} must be a string of at most 200 characters, or null")
+        elif name in META_RANGE:
+            numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if value is not None and not (numeric and abs(value) <= META_RANGE[name]):
+                raise BadRequest(f"{name} must be a number within ±{META_RANGE[name]}, or null")
+        else:
+            raise BadRequest(f"unknown field {name}; allowed: {', '.join(META_TEXT + tuple(META_RANGE))}")
+
+    row = store.update_device_meta(event["pathParameters"]["id"], body)
+    if row is None:
+        return http.error(404, "not_found", "unknown device; it must upload once before it can be edited")
+    return http.response(200, _device_view(row, http.now_ms()))
+
+
+ROUTES = {
+    "GET /v1/health": health,
+    "GET /v1/devices": list_devices,
+    "GET /v1/devices/{id}/readings": device_readings,
+    "GET /v1/readings.csv": readings_csv,
+    "PUT /v1/devices/{id}": put_device,
+}

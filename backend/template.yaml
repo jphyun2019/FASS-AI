@@ -1,0 +1,117 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Campus occupancy phase 1 backend (ingest, storage, read API)
+
+Parameters:
+  DeviceApiKey:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Shared key the modules send in x-api-key to upload readings
+  AdminApiKey:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Key required to edit device metadata
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    CodeUri: src/
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        READINGS_TABLE: !Ref ReadingsTable
+        DEVICES_TABLE: !Ref DevicesTable
+        APP_VERSION: "0.1.0"
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: [GET, POST, PUT, OPTIONS]
+        AllowHeaders: [content-type, x-api-key]
+        ExposeHeaders: [x-truncated]
+      # Cost guard: read endpoints are public in phase 1 (design.md 6.3).
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 10
+        ThrottlingBurstLimit: 20
+
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: ingest.app.handler
+      Environment:
+        Variables:
+          DEVICE_API_KEY: !Ref DeviceApiKey
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref ReadingsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref DevicesTable }
+      Events:
+        PostReading:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /v1/readings }
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: api.app.handler
+      Environment:
+        Variables:
+          ADMIN_API_KEY: !Ref AdminApiKey
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ReadingsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref DevicesTable }
+      Events:
+        Health:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/health }
+        ListDevices:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/devices }
+        DeviceReadings:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: "/v1/devices/{id}/readings" }
+        ReadingsCsv:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/readings.csv }
+        PutDevice:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: "/v1/devices/{id}" }
+
+  ReadingsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: device_id, AttributeType: S }
+        - { AttributeName: ts, AttributeType: N }
+      KeySchema:
+        - { AttributeName: device_id, KeyType: HASH }
+        - { AttributeName: ts, KeyType: RANGE }
+
+  DevicesTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: device_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: device_id, KeyType: HASH }
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the API (append /v1/...)
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  ReadingsTableName:
+    Value: !Ref ReadingsTable
+  DevicesTableName:
+    Value: !Ref DevicesTable

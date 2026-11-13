@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fass-ai.invalid/schemas/payload/v1.json",
+  "title": "Campus occupancy device reading, schema version 1",
+  "description": "One upload from a module (design.md section 5). This schema checks presence and types only. Implausible values (negative counts, counts above the address table size, sound above 0 dBFS) are deliberately NOT rejected here: the ingest Lambda stores them with valid=false and a reason in flags (section 6.2). Server-added fields (ts, received_at, valid, flags) are not part of the device payload. New fields may be added; existing fields are not renamed or removed without bumping fw and this schema version. No field may contain a Bluetooth address or any value derived from one.",
+  "type": "object",
+  "required": ["device_id", "fw", "seq", "age_s", "interval_s", "ble", "sound", "sys"],
+  "properties": {
+    "device_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "'xiao-' plus the last 6 hex digits of the board's own factory MAC."
+    },
+    "fw": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Firmware version."
+    },
+    "seq": {
+      "type": "integer",
+      "description": "Reading counter that survives deep sleep."
+    },
+    "age_s": {
+      "type": "integer",
+      "description": "Seconds since the reading was taken; 0 unless it was buffered after a failed upload."
+    },
+    "interval_s": {
+      "type": "integer",
+      "description": "Configured reading interval in seconds."
+    },
+    "ble": {
+      "type": "object",
+      "required": ["scan_ms", "total", "strong", "random_addr", "rssi_threshold", "overflow"],
+      "properties": {
+        "scan_ms": { "type": "integer", "description": "BLE scan duration in milliseconds." },
+        "total": { "type": "integer", "description": "Unique advertising addresses seen during the scan." },
+        "strong": { "type": "integer", "description": "Addresses whose strongest RSSI was at or above rssi_threshold." },
+        "random_addr": { "type": "integer", "description": "Addresses of random type." },
+        "rssi_threshold": { "type": "integer", "description": "Threshold in dBm used for 'strong'." },
+        "overflow": { "type": "boolean", "description": "True if the on-device address table filled up." }
+      }
+    },
+    "sound": {
+      "type": "object",
+      "required": ["sample_ms", "avg_dbfs", "background_dbfs", "peak_dbfs", "std_db"],
+      "properties": {
+        "sample_ms": { "type": "integer", "description": "Sound sampling duration in milliseconds." },
+        "avg_dbfs": { "type": "number", "description": "Energy average across frames, dBFS." },
+        "background_dbfs": { "type": "number", "description": "10th percentile frame level, dBFS." },
+        "peak_dbfs": { "type": "number", "description": "Loudest frame level, dBFS." },
+        "std_db": { "type": "number", "description": "Standard deviation of frame levels, dB." }
+      }
+    },
+    "sys": {
+      "type": "object",
+      "required": ["wifi_rssi", "awake_ms", "upload_failures"],
+      "properties": {
+        "wifi_rssi": { "type": "integer", "description": "WiFi signal strength in dBm at upload." },
+        "awake_ms": { "type": "integer", "description": "Milliseconds awake this cycle." },
+        "upload_failures": { "type": "integer", "description": "Count of failed uploads." }
+      }
+    }
+  }
+}
