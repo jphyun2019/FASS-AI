@@ -34,6 +34,8 @@ The main design choices were settled on Nov 13, 2026. The battery module is now 
 
 **2.2 Battery module and deep sleep.** Many battery modules with a regulated USB output switch themselves off when the load falls below a few tens of milliamps. A board in deep sleep draws far less than that. If this module behaves that way, the board loses power during sleep and never wakes. This must be tested in step 4, before any sleep code is written. Section 4.6 lists the fallbacks.
 
+*Result, Nov 19, 2026:* powered through the board's USB-C port, one module kept a board running through 10 deep-sleep cycles of 60 seconds each (10 minutes) without shutting off. The step 7 24-hour run will confirm it over a longer period.
+
 **2.3 BLE counts are a proxy.** Phones rotate their Bluetooth address every several minutes, and one person may carry several advertising devices (phone, watch, earbuds). Within a 10 second scan each device still counts once, so the number tracks activity, but it is not a head count. The payload records how many addresses are random-type so this can be studied later.
 
 **2.4 Campus WiFi.** Dukeblue uses enterprise login, which is awkward on an ESP32. DukeOpen is the unsecured network meant for devices that cannot join Dukeblue, and each device must be registered before first use ([Duke OIT](https://oit.duke.edu/service/dukeopen-network/)). Registration is by MAC address through [DukeReg](https://oit.duke.edu/help/articles/kb0013090/). Plan: register all five boards, and build against a phone hotspot first so firmware work is not blocked. Not yet confirmed: that DukeOpen has coverage in each target room and lets a device POST to AWS.
@@ -325,11 +327,11 @@ These are the points where this doc is guessing. None blocks steps 1 to 3.
 
 - [ ] Which five locations?
 - [ ] Does anyone on the course staff need to approve placing modules in libraries? BLE scanning is passive and common, but leaving hardware in a building may need a sign-off.
-- [ ] How does the battery module connect to the board: USB-C cable into the board's port, or wires from its 3.3 V or 5 V pins?
+- [x] How does the battery module connect to the board: USB-C cable into the board's port, or wires from its 3.3 V or 5 V pins? *USB-C cable into the board's port (Nov 19, 2026).*
 
 **Need a measurement**
 
-- Whether the battery module keeps its output on while the board is in deep sleep (section 2.2). This decides the power design.
+- Whether the battery module keeps its output on while the board is in deep sleep (section 2.2). This decides the power design. *Measured Nov 19, 2026: it stays on for at least 10 minutes of sleep cycles. See section 2.2.*
 - Real battery runtime. Awake current, board sleep current with the Sense board attached, and the module's standby draw are all unmeasured.
 - Whether DukeOpen works from an ESP32 in each room and allows HTTPS to AWS.
 - The right RSSI threshold for "in this room". The default of -70 dBm is a guess and will differ between a large reading room and a small lounge.
