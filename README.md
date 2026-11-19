@@ -47,4 +47,24 @@ Posts fake readings for five devices until stopped with Ctrl-C.
 
 ## Firmware
 
-Not built yet (steps 4 to 7 of the plan).
+Needs PlatformIO (`brew install platformio`). Board: Seeed XIAO ESP32S3
+Sense. All settings are in `firmware/include/config.h`.
+
+```sh
+cd firmware
+pio test -e native                      # unit tests for src/features.cpp
+pio run -e dev -t upload && pio device monitor
+pio run -e sleeptest -t upload          # battery check, see below
+```
+
+The `dev` build prints the device ID and WiFi MAC (for DukeReg), then sound
+levels every 12 seconds. BLE, upload, and deep sleep come in steps 5 to 7.
+
+The `sleeptest` build checks that the battery module keeps the board powered
+through deep sleep. The board wakes every 60 seconds and blinks once. Each
+power-up or reset starts a new run. After 30 minutes on battery, connect USB
+and open `pio device monitor`. For 15 seconds after power-up it prints the
+wake count of the last five runs, newest first. The battery run is the first
+of the earlier runs. Pressing RESET adds a run but keeps the earlier counts.
+
+A board in deep sleep will not accept a flash. Hold BOOT while plugging it in.
