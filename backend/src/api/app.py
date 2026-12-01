@@ -17,8 +17,9 @@ META_RANGE = {"lat": 90, "lon": 180}
 CSV_COLUMNS = [
     "device_id", "ts", "time_utc", "received_at", "valid", "flags", "fw", "seq", "age_s", "interval_s",
     "ble.scan_ms", "ble.total", "ble.strong", "ble.random_addr", "ble.rssi_threshold", "ble.overflow",
+    "ble.rssi_edges", "ble.rssi_counts",
     "sound.sample_ms", "sound.avg_dbfs", "sound.background_dbfs", "sound.peak_dbfs", "sound.std_db",
-    "sys.wifi_rssi", "sys.awake_ms", "sys.upload_failures",
+    "sys.wifi_rssi", "sys.awake_ms", "sys.upload_failures", "sys.boot", "sys.dropped",
 ]
 
 
@@ -103,6 +104,8 @@ def _csv_cell(reading, column):
         value = value.get(part) if isinstance(value, dict) else None
     if column == "flags":
         return ";".join(value or [])
+    if isinstance(value, list):  # rssi_edges / rssi_counts: "-40;-45;..."
+        return ";".join(str(v) for v in value)
     if isinstance(value, bool):
         return "true" if value else "false"
     return "" if value is None else value

@@ -95,6 +95,15 @@ def test_csv_all_devices_and_one_device(backend, post_reading, call_api, sample)
     assert call_api("GET /v1/readings.csv", query={"device_id": "nope"})[0] == 404
 
 
+def test_csv_has_bins_boot_and_dropped(backend, post_reading, call_api, sample):
+    post_reading(sample)
+    status, text = call_api("GET /v1/readings.csv")
+    [row] = list(csv.DictReader(io.StringIO(text)))
+    assert row["ble.rssi_edges"] == ";".join(str(e) for e in sample["ble"]["rssi_edges"])
+    assert [int(c) for c in row["ble.rssi_counts"].split(";")] == sample["ble"]["rssi_counts"]
+    assert row["sys.boot"] == "sleep" and row["sys.dropped"] == "0"
+
+
 def test_csv_is_not_cut_at_the_json_default_and_signals_truncation(backend, post_reading, call_api, sample):
     seed(backend, post_reading, sample, 510, step_s=1000)  # more than the JSON default of 500
     status, text = call_api("GET /v1/readings.csv")

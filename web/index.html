@@ -3,107 +3,151 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Campus occupancy: test page</title>
+  <title>Study Spots</title>
+  <meta name="description" content="How busy four Duke study spaces are right now, from Bluetooth and sound sensors.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"
+        integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
+        crossorigin="anonymous">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>Campus occupancy <span class="muted">raw readings</span></h1>
-    <div class="status">
-      <span id="status" role="status">Loading…</span>
-      <button id="refresh" type="button">Refresh now</button>
-    </div>
-  </header>
+  <div id="map" class="map" role="region" aria-label="Campus map with the study spots"></div>
 
-  <main>
-    <section>
-      <h2>Overview</h2>
-      <p class="muted">Latest reading per device. Select a row to see its detail below.</p>
-      <div class="scroll">
-        <table id="overview">
-          <thead>
-            <tr>
-              <th>Device</th><th>Location</th><th>Last upload</th>
-              <th class="num">BLE total</th><th class="num">BLE strong</th>
-              <th class="num">Sound avg (dBFS)</th><th class="num">Background (dBFS)</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
+  <div class="tools">
+    <button id="refresh" type="button" class="tool" aria-label="Refresh now" title="Refresh now">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 3.5v3.7h-3.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="open-team" type="button" class="tool">Team tools</button>
+  </div>
+
+  <aside class="board" aria-labelledby="title">
+    <header class="board-head">
+      <h1 id="title">Study Spots</h1>
+      <p id="status" class="asof" role="status">Loading…</p>
+    </header>
+    <div id="cards" class="spots"></div>
+    <footer class="board-foot">
+      <ol class="key" aria-label="What the colors mean">
+        <li><span class="swatch lvl-1"></span>Quiet</li>
+        <li><span class="swatch lvl-2"></span>Moderate</li>
+        <li><span class="swatch lvl-3"></span>Busy</li>
+        <li><span class="swatch lvl-4"></span>Very busy</li>
+        <li><span class="swatch lvl-0"></span>Not enough data yet</li>
+      </ol>
+      <p class="fine">Each number is the Bluetooth devices (phones, laptops, watches) close to the sensor. Busyness
+        compares the last few minutes with that spot's own history. Sensors keep no audio and no device identities.</p>
+    </footer>
+  </aside>
+
+  <section id="detail" class="drawer" hidden aria-labelledby="detail-title">
+    <header class="drawer-head">
+      <div>
+        <h2 id="detail-title"></h2>
+        <p id="detail-sub" class="sub"></p>
       </div>
-    </section>
+      <button id="close-detail" type="button" class="close" aria-label="Close details">
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </header>
 
-    <section>
-      <h2>Health</h2>
-      <p class="muted">Upload gaps are counted from <code>seq</code> over the last 24 hours. The rest is from the latest reading.</p>
+    <dl id="detail-stats" class="stats"></dl>
+
+    <div class="segmented" role="group" aria-label="Time range">
+      <button type="button" data-hours="6" aria-pressed="false">6 hours</button>
+      <button type="button" data-hours="24" aria-pressed="true">24 hours</button>
+      <button type="button" data-hours="168" aria-pressed="false">7 days</button>
+    </div>
+
+    <figure class="chart-block">
+      <figcaption><strong>Bluetooth devices by distance</strong> Each band includes the closer ones. Distances are
+        rough: walls, bodies and pockets weaken signals.</figcaption>
+      <div class="chart tall"><canvas id="chart-bands" role="img" aria-label="Bluetooth devices by distance over time"></canvas></div>
+    </figure>
+    <figure class="chart-block">
+      <figcaption><strong>Sound level</strong> In dB below the microphone's maximum, so higher is louder</figcaption>
+      <div class="chart"><canvas id="chart-sound" role="img" aria-label="Sound level over time"></canvas></div>
+    </figure>
+    <figure class="chart-block">
+      <figcaption><strong>Signal strength now</strong> Stronger usually means closer to the sensor</figcaption>
+      <div class="chart tall"><canvas id="chart-bins" role="img" aria-label="Devices by signal strength"></canvas></div>
+    </figure>
+  </section>
+
+  <dialog id="team" class="team" aria-labelledby="team-title">
+    <header class="team-head">
+      <h2 id="team-title">Team tools</h2>
+      <button id="close-team" type="button" class="close" aria-label="Close team tools">
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+
+    <section class="team-block">
+      <h3>Sensor health over the <span id="health-window"></span></h3>
       <div class="scroll">
         <table id="health">
           <thead>
             <tr>
-              <th>Device</th><th class="num">Readings (24 h)</th><th class="num">Upload gaps</th>
-              <th class="num">Missed readings</th><th class="num">WiFi (dBm)</th>
-              <th class="num">Awake (ms)</th><th class="num">Upload failures</th><th>Firmware</th>
+              <th>Spot</th><th>Device</th><th>Last upload</th>
+              <th class="num">Readings</th><th class="num">Missed</th><th class="num">Upload failures</th>
+              <th class="num">Invalid</th><th class="num">WiFi (dBm)</th><th class="num">Awake (s)</th>
+              <th>Last start</th><th class="num">Dropped</th><th>Firmware</th>
             </tr>
           </thead>
           <tbody></tbody>
         </table>
       </div>
+      <p class="fine">Missed readings come from gaps in <code>seq</code>. Upload failures are how much the board's own
+        counter rose in this window, so a restart or a data reset leaves no old failures behind. Last start says why the
+        board last started: <code>sleep</code> is normal, <code>power</code> is a restart, <code>brownout</code> means
+        its supply dipped, and <code>crash</code> is a firmware fault.</p>
     </section>
 
-    <section id="detail" hidden>
-      <h2>Device detail: <span id="detail-name"></span></h2>
-
-      <div class="controls">
-        <div class="segmented" role="group" aria-label="Time range">
-          <button type="button" data-hours="6" aria-pressed="true">6 hours</button>
-          <button type="button" data-hours="24" aria-pressed="false">24 hours</button>
-          <button type="button" data-hours="168" aria-pressed="false">7 days</button>
-        </div>
-        <label><input type="checkbox" id="hide-invalid"> Hide readings flagged invalid</label>
-        <span class="muted" id="detail-count"></span>
-      </div>
-
-      <div class="charts">
-        <figure>
-          <figcaption>BLE devices seen per scan</figcaption>
-          <div class="chart"><canvas id="chart-ble"></canvas></div>
-        </figure>
-        <figure>
-          <figcaption>Sound level (dBFS, relative to microphone maximum)</figcaption>
-          <div class="chart"><canvas id="chart-sound"></canvas></div>
-        </figure>
-      </div>
-      <p class="muted">A red ✕ marks a reading the server flagged invalid. Hover a point for its values and flags.</p>
-
-      <div class="columns">
-        <div>
-          <h3>Last payload</h3>
-          <pre id="raw"></pre>
-        </div>
-        <div>
-          <h3>Edit location</h3>
-          <form id="edit" autocomplete="off">
-            <label>Location <input name="location" maxlength="200"></label>
-            <label>Building <input name="building" maxlength="200"></label>
-            <label>Latitude <input name="lat" inputmode="decimal"></label>
-            <label>Longitude <input name="lon" inputmode="decimal"></label>
-            <label>Notes <input name="notes" maxlength="200"></label>
-            <label>Admin key <input name="key" type="password" autocomplete="off" required></label>
-            <button type="submit">Save location</button>
-            <p id="edit-result" role="status" class="muted">The admin key is sent with this request only and is not saved.</p>
-          </form>
-
-          <h3>Download</h3>
-          <p class="links">
-            <a id="csv-device" class="button" href="#">CSV for this device</a>
-            <a id="csv-all" class="button" href="#">CSV for all devices</a>
-          </p>
-          <p class="muted">Each download holds at most the 5,000 most recent readings per device.</p>
-        </div>
+    <section class="team-block">
+      <h3>Nearby cutoff</h3>
+      <p class="fine">A device counts as nearby when its signal is at or above the cutoff. Sensors also send counts in
+        5 dB bins, so you can try another cutoff on every past reading without reflashing. This changes only this page,
+        in this browser.</p>
+      <label class="inline">Cutoff <select id="cutoff"></select></label>
+      <div class="scroll">
+        <table id="cutoffs"><thead><tr></tr></thead><tbody></tbody></table>
       </div>
     </section>
-  </main>
 
+    <div class="team-columns">
+      <section class="team-block">
+        <h3>Edit a location</h3>
+        <label class="inline">Device <select id="edit-device"></select></label>
+        <form id="edit" autocomplete="off">
+          <label>Location <input name="location" maxlength="200"></label>
+          <label>Building <input name="building" maxlength="200"></label>
+          <label>Latitude <input name="lat" inputmode="decimal"></label>
+          <label>Longitude <input name="lon" inputmode="decimal"></label>
+          <label>Notes <input name="notes" maxlength="200"></label>
+          <label>Admin key <input name="key" type="password" autocomplete="off" required></label>
+          <button type="submit" class="primary">Save location</button>
+          <p id="edit-result" role="status" class="fine">The admin key is sent with this request only and is not saved.</p>
+        </form>
+      </section>
+      <section class="team-block">
+        <h3>Latest reading from <span id="raw-name"></span></h3>
+        <pre id="raw"></pre>
+        <h3>Download readings</h3>
+        <p class="links">
+          <a id="csv-device" class="button" href="#">This spot (CSV)</a>
+          <a id="csv-all" class="button" href="#">All spots (CSV)</a>
+        </p>
+        <p class="fine">Up to the 5,000 most recent readings per device. Signal bins and flags are separated by
+          semicolons within one column.</p>
+      </section>
+    </div>
+  </dialog>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"
+          integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+          crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
           integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC"
           crossorigin="anonymous"></script>

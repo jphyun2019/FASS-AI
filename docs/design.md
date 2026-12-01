@@ -242,18 +242,18 @@ Example response from `GET /v1/devices`:
 
 `stale` is true when `last_seen` is older than twice the device's `interval_s`. Errors use `{"error": "<code>", "message": "..."}` with status 400, 401, or 404. The location and coordinates above are placeholders.
 
-## 8. Test website
+## 8. Website
 
-One static page (plain HTML and JavaScript, Chart.js from a CDN, no build step) that shows exactly what the modules sent.
+One static page (plain HTML, CSS and JavaScript, Chart.js and Leaflet from CDNs, no build step), redesigned on Dec 1, 2026 for students deciding where to study, with the team's tools kept behind one button.
 
-- **Overview table:** one row per device with location, time since last upload, a stale marker, and the latest BLE total and strong counts, and sound average and background.
-- **Device detail:** two time-series charts (BLE counts, sound levels) with a 6 hour, 24 hour, or 7 day range. Readings flagged invalid are drawn in a different marker and can be hidden.
-- **Health strip:** per device, the upload gap count from `seq`, WiFi signal strength, awake time, and upload failures. This is what tells you a module is dying before it goes silent.
-- **Raw view:** the last payload as JSON, for checking firmware changes.
-- **Edit location:** a small form that calls `PUT /v1/devices/{id}`, asking for the admin key each time and not saving it.
-- **CSV download** button and auto-refresh every 60 seconds.
+- **Map:** a full-screen OpenStreetMap of campus with one pin per spot. Each pin shows the current "devices nearby" count, colored by busyness.
+- **Board (left panel):** the spots as rows, each with its count, busyness level, noise, a 6 hour sparkline, and a "delayed" or "offline" note when uploads stop. Delayed means more than two intervals late; offline means 30 minutes of silence.
+- **Busyness** is relative to each spot's own history, not across spots (a dining hall and a reading room are not comparable). The current value is the median of the last three readings of "devices nearby", ranked against the last 48 hours of that spot: below the 25th percentile is Quiet, then Moderate, Busy from the 60th, Very busy from the 85th. With under 3 hours of history the spot says "Learning". Noise is ranked the same way, and the -120 dBFS a failed microphone reports is shown as no data, never as quiet.
+- **Detail drawer:** for one spot, Bluetooth devices by distance as nested filled bands (within about 1, 3, 10 and 30 m, and everything heard, from the signal bins), sound level (average and background), and the latest signal-strength bins, over 6 hours, 24 hours, or 7 days. Invalid readings are left out of the charts.
+- **Team tools (dialog):** sensor health over 48 hours (readings, missed readings from `seq`, upload failures as the rise of the board's counter within the window, invalid readings, WiFi, awake time, last start reason, dropped readings, firmware); a "nearby" cutoff selector that recomputes counts from the signal bins for every stored reading, for step 9's threshold tuning; the edit-location form (admin key asked each time, never saved); the latest payload as JSON; CSV downloads.
+- **Data loading:** 48 hours per spot on first load, then every 60 seconds only the last 20 minutes, merged by `ts`, so readings that arrive late from a retry buffer still land in place. The 7 day range is loaded when picked.
 
-The API base URL is one constant at the top of `app.js`. The page works opened from disk during development and from the S3 bucket once deployed.
+The API base URL is one constant at the top of `app.js`. Colors are defined once per light and dark mode, and the chart and busyness colors pass the dataviz palette validator in both.
 
 ## 9. Repo layout
 

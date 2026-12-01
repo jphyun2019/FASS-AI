@@ -2,20 +2,16 @@
 const API_BASE = "https://ahkyaf9fl7.execute-api.us-east-1.amazonaws.com";
 
 const REFRESH_MS = 60_000;
-const HEALTH_WINDOW_H = 24;
+const BASELINE_H = 48;              // history kept for every spot: busyness, health, 6 h and 24 h charts
+const OVERLAP_MS = 20 * 60_000;     // each refresh refetches this much, so late buffered readings are caught
+const MIN_HISTORY_H = 3;            // below this, busyness says "Learning"
+const SMOOTH_N = 3;                 // the current value is the median of the last few readings
+const OFFLINE_MS = 30 * 60_000;     // "delayed" until this much silence, then "offline"
 const MAX_READINGS = 5000;
-
-const state = {
-  devices: [],
-  health: {},          // device_id -> { count, gaps, missed }
-  selected: null,
-  hours: 6,
-  hideInvalid: false,
-  readings: [],        // for the selected device and range
-  truncated: false,
-};
-const charts = {};
-const $ = (selector) => document.querySelector(selector);
+const DEFAULT_CUTOFF = -70;
+const MIC_FAILED_DBFS = -119;       // the firmware reports -120 when the microphone could not be read
+const LEVELS = ["Quiet", "Moderate", "Busy", "Very busy"];
+const LEVEL_BOUNDS = [0.25, 0.6, 0.85]; // percentile rank where each level starts
 
 // ---------- pure helpers (tested by web/app.test.js) ----------
 
@@ -38,6 +34,22 @@ function gapStats(readings) {
   return { count: sorted.length, gaps, missed };
 }
 
+// Upload failures within a window, from the board's running counter. The
+// counter only grows until the board restarts; after a restart it starts again
+// from 0, so a drop means "count the new value from scratch".
+function failuresInWindow(readings) {
+  const values = [...readings]
+    .sort((a, b) => a.ts - b.ts)
+    .map((r) => r.sys && r.sys.upload_failures)
+    .filter((v) => typeof v === "number");
+  let total = 0;
+  for (let i = 1; i < values.length; i++) {
+    const step = values[i] - values[i - 1];
+    total += step >= 0 ? step : values[i];
+  }
+  return total;
+}
+
 function ago(ms, now = Date.now()) {
   if (ms == null) return "never";
   const s = Math.max(0, Math.round((now - ms) / 1000));
@@ -51,6 +63,120 @@ function fmt(value, digits = 0) {
   return typeof value === "number" ? value.toFixed(digits) : "–";
 }
 
+function median(values) {
+  if (!values.length) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+// Share of history below value, counting ties as half. 0..1.
+function percentRank(value, history) {
+  if (!history.length) return null;
+  let below = 0, equal = 0;
+  for (const h of history) {
+    if (h < value) below++;
+    else if (h === value) equal++;
+  }
+  return (below + equal / 2) / history.length;
+}
+
+// Devices at or above `cutoff` dBm, from the reading's signal bins. Falls back
+// to the board's own `strong` count when the cutoff is its threshold.
+function nearbyAt(reading, cutoff) {
+  const ble = reading && reading.ble;
+  if (!ble) return null;
+  const edges = ble.rssi_edges, counts = ble.rssi_counts;
+  if (Array.isArray(edges) && Array.isArray(counts) && counts.length === edges.length + 1) {
+    const i = edges.indexOf(cutoff);
+    if (i >= 0) return counts.slice(0, i + 1).reduce((a, b) => a + b, 0);
+  }
+  return cutoff === ble.rssi_threshold ? ble.strong : null;
+}
+
+function spanHours(readings) {
+  if (readings.length < 2) return 0;
+  return (readings[readings.length - 1].ts - readings[0].ts) / 3_600_000;
+}
+
+// How busy a spot is now, relative to its own history. `readings` are valid
+// readings sorted by ts.
+function busyness(readings, cutoff) {
+  const values = readings.map((r) => nearbyAt(r, cutoff)).filter((v) => v != null);
+  const current = median(values.slice(-SMOOTH_N));
+  const hours = spanHours(readings);
+  if (current == null) return { level: 0, label: "No data", current: null, hours };
+  if (hours < MIN_HISTORY_H) return { level: 0, label: "Learning", current, hours, learning: true };
+  const rank = percentRank(current, values);
+  const index = LEVEL_BOUNDS.filter((b) => rank >= b).length;
+  return { level: index + 1, label: LEVELS[index], current, rank, hours };
+}
+
+// Sound now versus this spot's history. -120 dBFS means the mic failed.
+function noise(readings) {
+  const values = readings
+    .map((r) => r.sound && r.sound.avg_dbfs)
+    .filter((v) => typeof v === "number" && v > MIC_FAILED_DBFS);
+  const current = median(values.slice(-SMOOTH_N));
+  if (current == null) return { label: "No sound data", current: null };
+  if (spanHours(readings) < MIN_HISTORY_H) return { label: "Learning", current };
+  const rank = percentRank(current, values);
+  const label = rank < 1 / 3 ? "Quieter than usual" : rank > 2 / 3 ? "Louder than usual" : "Usual";
+  return { label, current, rank };
+}
+
+// Is the spot reporting? Readings come every interval_s; one retried upload
+// can make the next one late, so "delayed" comes before "offline".
+function liveness(lastSeen, intervalS, now = Date.now()) {
+  if (lastSeen == null) return "offline";
+  const age = now - lastSeen;
+  if (age <= 2 * (intervalS || 120) * 1000 + 60_000) return "live";
+  return age <= OFFLINE_MS ? "delayed" : "offline";
+}
+
+// Union of two reading lists by ts, oldest first, keeping ts >= fromTs.
+function mergeReadings(existing, incoming, fromTs = -Infinity) {
+  const byTs = new Map();
+  for (const r of existing) byTs.set(r.ts, r);
+  for (const r of incoming) byTs.set(r.ts, r);
+  return [...byTs.values()].filter((r) => r.ts >= fromTs).sort((a, b) => a.ts - b.ts);
+}
+
+// Chart points with a null wherever readings are missing, so lines break at gaps.
+function withBreaks(points, maxGapMs) {
+  const out = [];
+  for (let i = 0; i < points.length; i++) {
+    if (i && points[i].x - points[i - 1].x > maxGapMs) out.push({ x: points[i - 1].x + 1, y: null });
+    out.push(points[i]);
+  }
+  return out;
+}
+
+function binLabels(edges) {
+  return Array.from({ length: edges.length + 1 }, (_, i) => {
+    if (i === 0) return `≥ ${edges[0]}`;
+    if (i === edges.length) return `< ${edges[edges.length - 1]}`;
+    return `${edges[i]} to ${edges[i - 1] - 1}`;
+  });
+}
+
+// ---------- page state ----------
+
+const state = {
+  devices: [],
+  readings: {},       // device_id -> readings in the last BASELINE_H, oldest first
+  week: {},           // device_id -> last 7 days, loaded when that range is picked
+  selected: null,
+  hours: 24,
+  cutoff: DEFAULT_CUTOFF,
+  loaded: false,
+  detailOpen: false,
+};
+const charts = {};
+let map = null, tiles = null;
+const markers = {};
+const $ = (selector) => document.querySelector(selector);
+
 // ---------- DOM helpers: text only, never innerHTML, since locations are user-entered ----------
 
 function el(tag, props = {}, children = []) {
@@ -62,9 +188,17 @@ function el(tag, props = {}, children = []) {
     else node.setAttribute(key, value);
   }
   for (const child of [].concat(children)) {
-    node.append(child);
+    if (child != null) node.append(child);
   }
   return node;
+}
+
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function isDark() {
+  return matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
 async function getJson(path) {
@@ -73,107 +207,277 @@ async function getJson(path) {
   return response.json();
 }
 
-function readingsPath(deviceId, hours) {
-  const from = Date.now() - hours * 3600_000;
-  return `/v1/devices/${encodeURIComponent(deviceId)}/readings?from=${from}&limit=${MAX_READINGS}&include_invalid=true`;
+function readingsPath(deviceId, fromTs) {
+  return `/v1/devices/${encodeURIComponent(deviceId)}/readings?from=${Math.floor(fromTs)}&limit=${MAX_READINGS}&include_invalid=true`;
 }
 
-// ---------- rendering ----------
+function placeName(d) {
+  return d.location || d.device_id;
+}
 
-function renderOverview() {
-  const body = $("#overview tbody");
-  body.replaceChildren();
+function validOf(readings) {
+  return readings.filter((r) => r.valid);
+}
+
+function spotInfo(d) {
+  const readings = validOf(state.readings[d.device_id] || []);
+  const latest = d.latest || {};
+  return {
+    readings,
+    busy: busyness(readings, state.cutoff),
+    sound: noise(readings),
+    live: liveness(d.last_seen, latest.interval_s),
+  };
+}
+
+// ---------- the "now" view ----------
+
+function levelText(info) {
+  if (info.live === "offline") return { level: 0, text: "Offline" };
+  return { level: info.busy.level, text: info.busy.label };
+}
+
+function renderCards() {
+  const box = $("#cards");
+  box.replaceChildren();
   if (!state.devices.length) {
-    body.append(el("tr", {}, el("td", { class: "empty", colspan: "7", text: "No devices have uploaded yet." })));
+    box.append(el("p", { class: "fine pad", text: state.loaded ? "No sensors have reported yet. Readings appear here within two minutes of a sensor starting." : "Loading…" }));
     return;
   }
   for (const d of state.devices) {
-    const latest = d.latest || {};
-    const ble = latest.ble || {}, sound = latest.sound || {};
-    const seen = el("td", { text: ago(d.last_seen) });
-    if (d.stale) seen.append(el("span", { class: "badge", text: "⚠ stale" }));
-    const select = () => selectDevice(d.device_id);
-    body.append(el("tr", { "aria-selected": String(d.device_id === state.selected), onclick: select }, [
-      el("td", {}, el("button", { class: "row-button", type: "button", text: d.device_id })),
-      el("td", { text: d.location || "(not set)", class: d.location ? "" : "muted" }),
-      seen,
-      el("td", { class: "num", text: fmt(ble.total) }),
-      el("td", { class: "num", text: fmt(ble.strong) }),
-      el("td", { class: "num", text: fmt(sound.avg_dbfs, 1) }),
-      el("td", { class: "num", text: fmt(sound.background_dbfs, 1) }),
-    ]));
+    const info = spotInfo(d);
+    const lvl = levelText(info);
+    const meter = el("span", { class: "meter", "aria-hidden": "true" },
+      [1, 2, 3, 4].map((i) => el("i", { class: i <= lvl.level ? `lvl-${lvl.level}` : "" })));
+    const meta = [];
+    if (info.live !== "live") {
+      meta.push(el("span", { class: `late ${info.live}`, text: `${info.live === "delayed" ? "Delayed" : "Offline"}, last heard ${ago(d.last_seen)}` }));
+    } else if (info.busy.learning) {
+      meta.push(`Learning this spot: ${fmt(info.busy.hours, 1)} of ${MIN_HISTORY_H} hours of data.`);
+    } else if (info.busy.rank != null) {
+      meta.push(`Busier than ${Math.round(info.busy.rank * 100)}% of the last ${historyText(info.busy.hours)}.`);
+    }
+    if (info.sound.label !== "Learning") meta.push(el("br"), `Noise: ${info.sound.label.toLowerCase()}.`);
+    const spark = el("canvas", { class: "spark", "aria-hidden": "true" });
+
+    const row = el("button", {
+      type: "button", class: "spot", "aria-pressed": String(state.detailOpen && d.device_id === state.selected),
+      "aria-label": `${placeName(d)}${d.building ? `, ${d.building}` : ""}: ${lvl.text}, ${fmt(info.busy.current)} devices nearby`,
+      onclick: () => selectSpot(d.device_id),
+    }, [
+      el("span", { class: `spot-count lvl-${lvl.level}`, text: fmt(info.busy.current) }),
+      el("span", { class: "spot-main" }, [
+        el("span", { class: "spot-name", text: placeName(d) }),
+        d.building ? el("span", { class: "spot-place", text: d.building }) : null,
+        el("span", { class: "spot-level" }, [lvl.text, meter]),
+      ]),
+      el("span", { class: "spot-foot" }, [el("span", { class: "spot-meta" }, meta), spark]),
+    ]);
+    box.append(row);
+    drawSpark(spark, info.readings);
   }
 }
 
-function renderHealth() {
-  const body = $("#health tbody");
-  body.replaceChildren();
+function historyText(hours) {
+  return hours >= 36 ? `${Math.round(hours / 24)} days` : `${Math.round(hours)} hours`;
+}
+
+// Last 6 hours of "devices nearby", one line with a wash under it.
+function drawSpark(canvas, readings) {
+  const from = Date.now() - 6 * 3_600_000;
+  const pts = readings.filter((r) => r.ts >= from)
+    .map((r) => ({ x: r.ts, y: nearbyAt(r, state.cutoff) })).filter((p) => p.y != null);
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 200, h = canvas.clientHeight || 36;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.strokeStyle = cssVar("--grid");
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, h - 0.5);
+  ctx.lineTo(w, h - 0.5);
+  ctx.stroke();
+  if (pts.length < 2) return;
+  const maxY = Math.max(1, ...pts.map((p) => p.y));
+  const X = (x) => ((x - from) / (Date.now() - from)) * (w - 4) + 2;
+  const Y = (y) => h - 3 - (y / maxY) * (h - 8);
+  const line = new Path2D();
+  pts.forEach((p, i) => (i ? line.lineTo(X(p.x), Y(p.y)) : line.moveTo(X(p.x), Y(p.y))));
+  const area = new Path2D(line);
+  area.lineTo(X(pts[pts.length - 1].x), h);
+  area.lineTo(X(pts[0].x), h);
+  area.closePath();
+  ctx.fillStyle = cssVar("--wash");
+  ctx.fill(area);
+  ctx.strokeStyle = cssVar("--series-1");
+  ctx.lineWidth = 2;
+  ctx.lineJoin = ctx.lineCap = "round";
+  ctx.stroke(line);
+  const last = pts[pts.length - 1];
+  ctx.fillStyle = cssVar("--series-1");
+  ctx.beginPath();
+  ctx.arc(X(last.x), Y(last.y), 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ---------- map ----------
+
+function tileLayer() {
+  // OpenStreetMap's standard tiles, toned down in CSS (.map-tiles) to suit the page.
+  return L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    className: "map-tiles",
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  });
+}
+
+function pinIcon(d, lvl, count) {
+  const chosen = state.detailOpen && d.device_id === state.selected;
+  const node = el("div", { class: `pin${chosen ? " selected" : ""}` }, [
+    el("span", { class: `pin-count lvl-${lvl.level}`, text: fmt(count) }),
+    el("span", { class: "pin-name", text: placeName(d) }),
+  ]);
+  return L.divIcon({ html: node, className: "pin-icon", iconSize: null });
+}
+
+// Keeps the spots clear of the floating panels when fitting the map.
+function mapPadding() {
+  if (innerWidth <= 760) return { paddingTopLeft: [40, 70], paddingBottomRight: [40, 30] };
+  const board = $(".board").getBoundingClientRect().right + 40;
+  const drawer = $("#detail").hidden ? 60 : innerWidth - $("#detail").getBoundingClientRect().left + 40;
+  return { paddingTopLeft: [board, 90], paddingBottomRight: [drawer, 50] };
+}
+
+function fitSpots() {
+  const placed = state.devices.filter((d) => typeof d.lat === "number" && typeof d.lon === "number");
+  if (!map || !placed.length) return;
+  map.fitBounds(placed.map((d) => [d.lat, d.lon]), { ...mapPadding(), maxZoom: 18 });
+}
+
+function renderMap() {
+  if (typeof L === "undefined") return;
+  if (!map) {
+    map = L.map("map", { zoomControl: false, attributionControl: true });
+    L.control.zoom({ position: "bottomright" }).addTo(map);
+    tiles = tileLayer().addTo(map);
+    map.setView([36.0018, -78.9393], 17);
+  }
+  let added = false;
   for (const d of state.devices) {
-    const h = state.health[d.device_id];
-    const latest = d.latest || {};
-    const sys = latest.sys || {};
-    body.append(el("tr", {}, [
-      el("td", {}, el("code", { text: d.device_id })),
-      el("td", { class: "num", text: h ? String(h.count) : "–" }),
-      el("td", { class: "num" + (h && h.gaps ? " bad" : ""), text: h ? String(h.gaps) : "–" }),
-      el("td", { class: "num" + (h && h.missed ? " bad" : ""), text: h ? String(h.missed) : "–" }),
-      el("td", { class: "num", text: fmt(sys.wifi_rssi) }),
-      el("td", { class: "num", text: fmt(sys.awake_ms) }),
-      el("td", { class: "num" + (sys.upload_failures ? " bad" : ""), text: fmt(sys.upload_failures) }),
-      el("td", { text: latest.fw || "–" }),
-    ]));
+    if (typeof d.lat !== "number" || typeof d.lon !== "number") continue;
+    const info = spotInfo(d);
+    const icon = pinIcon(d, levelText(info), info.busy.current);
+    let marker = markers[d.device_id];
+    if (!marker) {
+      marker = L.marker([d.lat, d.lon], { icon, keyboard: true, title: placeName(d), riseOnHover: true }).addTo(map);
+      marker.on("click", () => selectSpot(d.device_id));
+      markers[d.device_id] = marker;
+      added = true;
+    } else {
+      marker.setLatLng([d.lat, d.lon]).setIcon(icon);
+    }
+    marker.setZIndexOffset(state.detailOpen && d.device_id === state.selected ? 1000 : 0);
   }
+  if (added) fitSpots();
 }
 
-function cssVar(name) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+// ---------- detail charts ----------
+
+// Tick marks on whole hours (or midnights for the 7 day view).
+function timeTicks(min, max) {
+  const hours = (max - min) / 3_600_000;
+  const stepH = hours > 48 ? 24 : hours > 12 ? 4 : 1;
+  const start = new Date(min);
+  start.setMinutes(0, 0, 0);
+  if (stepH === 24) start.setHours(0);
+  else start.setHours(Math.ceil(start.getHours() / stepH) * stepH);
+  const ticks = [];
+  for (let t = start.getTime(); t <= max; t += stepH * 3_600_000) if (t >= min) ticks.push(t);
+  return ticks;
 }
 
-function makeChart(canvasId, series) {
-  const text = cssVar("--text-2"), grid = cssVar("--grid"), critical = cssVar("--critical");
-  const valid = (ctx) => !ctx.raw || ctx.raw.valid;
+function timeTick(ms) {
+  const date = new Date(ms);
+  if (state.hours > 48) return date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  return date.toLocaleTimeString([], { hour: "numeric" });
+}
+
+// "#rrggbb" plus alpha -> rgba(), for area fills under a series line.
+function withAlpha(hex, alpha) {
+  const n = parseInt(hex.replace("#", ""), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+// Smoothed lines with filled areas. Series that overlap are drawn so the
+// first (smallest) one sits on top.
+function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.16 } = {}) {
+  const text = cssVar("--ink-2"), grid = cssVar("--grid");
   return new Chart($(canvasId), {
-    type: "scatter",
+    type: "line",
     data: {
-      datasets: series.map((s) => ({
-        label: s.label,
-        data: [],
-        showLine: true,
-        borderColor: cssVar(s.color),
-        borderWidth: 2,
-        pointStyle: (ctx) => (valid(ctx) ? "circle" : "crossRot"),
-        pointRadius: (ctx) => (valid(ctx) ? (ctx.dataset.data.length > 150 ? 0 : 3) : 7),
-        pointHoverRadius: 6,
-        pointBackgroundColor: cssVar(s.color),
-        pointBorderColor: (ctx) => (valid(ctx) ? cssVar(s.color) : critical),
-        pointBorderWidth: (ctx) => (valid(ctx) ? 1 : 2.5),
-      })),
+      datasets: series.map((s, i) => {
+        const color = cssVar(s.color);
+        return {
+          label: s.label,
+          data: [],
+          order: i,  // lower draws on top: the closest band stays in front
+          borderColor: color,
+          backgroundColor: withAlpha(color, alpha),
+          fill,
+          borderWidth: 2,
+          borderJoinStyle: "round",
+          borderCapStyle: "round",
+          cubicInterpolationMode: "monotone",
+          tension: 0.35,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBorderWidth: 2,
+          pointHoverBorderColor: cssVar("--paper"),
+          pointHoverBackgroundColor: color,
+          spanGaps: false,
+        };
+      }),
     },
     options: {
       animation: false,
       maintainAspectRatio: false,
-      interaction: { mode: "nearest", axis: "x", intersect: false },
+      interaction: { mode: "index", intersect: false },
       scales: {
         x: {
           type: "linear",
-          grid: { color: grid },
-          ticks: {
-            color: text, maxTicksLimit: 7,
-            callback: (value) => tickLabel(value),
-          },
+          grid: { color: grid, drawTicks: false },
+          border: { color: cssVar("--axis") },
+          ticks: { color: text, padding: 6, callback: (v) => timeTick(v) },
+          afterBuildTicks: (axis) => { axis.ticks = timeTicks(axis.min, axis.max).map((value) => ({ value })); },
         },
-        y: { grid: { color: grid }, ticks: { color: text } },
+        y: {
+          beginAtZero: zero,
+          grace: zero ? 0 : "8%",
+          grid: { color: grid, drawTicks: false },
+          border: { display: false },
+          ticks: { color: text, maxTicksLimit: 5, padding: 6, precision: 0 },
+        },
       },
       plugins: {
-        legend: { position: "bottom", labels: { color: cssVar("--text"), usePointStyle: true, boxHeight: 7 } },
-        tooltip: {
-          callbacks: {
-            title: (items) => new Date(items[0].raw.x).toLocaleString(),
-            label: (item) => `${item.dataset.label}: ${item.raw.y}`,
-            footer: (items) => {
-              const raw = items[0].raw;
-              return raw.valid ? "" : `Flagged invalid: ${raw.flags.join(", ")}`;
+        legend: series.length > 1
+          ? {
+            position: "bottom", align: "start", reverse: false,
+            labels: {
+              color: text, usePointStyle: true, pointStyle: "rectRounded", boxWidth: 9, boxHeight: 9, padding: 10,
+              sort: (a, b) => a.datasetIndex - b.datasetIndex,
+              // Solid swatches in the line color, not the faint area fill.
+              generateLabels: (chart) => Chart.defaults.plugins.legend.labels.generateLabels(chart)
+                .map((item) => ({ ...item, fillStyle: item.strokeStyle, lineWidth: 0 })),
             },
+          }
+          : { display: false },
+        tooltip: {
+          itemSort: (a, b) => a.datasetIndex - b.datasetIndex,
+          callbacks: {
+            title: (items) => new Date(items[0].parsed.x).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }),
+            label: (item) => `${item.dataset.label}: ${item.parsed.y == null ? "–" : fmt(item.parsed.y, series[item.datasetIndex].digits || 0)}`,
           },
         },
       },
@@ -181,119 +485,202 @@ function makeChart(canvasId, series) {
   });
 }
 
-function tickLabel(ms) {
-  const date = new Date(ms);
-  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return state.hours > 24 ? `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}` : time;
+function binsChart() {
+  const text = cssVar("--ink-2"), grid = cssVar("--grid");
+  return new Chart($("#chart-bins"), {
+    type: "bar",
+    data: { labels: [], datasets: [{ label: "Devices", data: [], backgroundColor: [], borderRadius: 4, borderSkipped: "start", maxBarThickness: 12, barPercentage: 0.85, categoryPercentage: 1 }] },
+    options: {
+      indexAxis: "y",
+      animation: false,
+      maintainAspectRatio: false,
+      scales: {
+        x: { beginAtZero: true, grid: { color: grid, drawTicks: false }, border: { display: false }, ticks: { color: text, maxTicksLimit: 5, precision: 0 } },
+        y: { grid: { display: false }, border: { color: cssVar("--axis") }, ticks: { color: text, font: { size: 11 }, autoSkip: false } },
+      },
+      plugins: {
+        legend: {
+          position: "bottom", align: "start",
+          labels: {
+            color: text, usePointStyle: true, pointStyle: "rectRounded", boxWidth: 10,
+            generateLabels: () => [
+              { text: `Counted as nearby (${state.cutoff} dBm or stronger)`, fillStyle: cssVar("--series-1"), strokeStyle: cssVar("--series-1"), pointStyle: "rectRounded", fontColor: text },
+              { text: "Farther away", fillStyle: cssVar("--far"), strokeStyle: cssVar("--far"), pointStyle: "rectRounded", fontColor: text },
+            ],
+          },
+          onClick: () => {},
+        },
+        tooltip: { callbacks: { title: (items) => `${items[0].label} dBm`, label: (item) => `${item.parsed.x} devices` } },
+      },
+    },
+  });
 }
 
-const CHART_SERIES = {
-  ble: [
-    { label: "Total", color: "--series-1", value: (r) => r.ble.total },
-    { label: "Strong (at or above threshold)", color: "--series-2", value: (r) => r.ble.strong },
-    { label: "Random address type", color: "--series-3", value: (r) => r.ble.random_addr },
-  ],
-  sound: [
-    { label: "Average", color: "--series-1", value: (r) => r.sound.avg_dbfs },
-    { label: "Background", color: "--series-2", value: (r) => r.sound.background_dbfs },
-    { label: "Peak", color: "--series-3", value: (r) => r.sound.peak_dbfs },
-  ],
-};
+// Devices within reach, nested: each band includes every closer band, so the
+// filled areas stack inside each other. Closest is darkest (light mode).
+const BANDS = [
+  { label: "Within about 1 m (-60 dBm or stronger)", color: "--band-1", value: (r) => nearbyAt(r, -60) },
+  { label: "Within about 3 m (-70)", color: "--band-2", value: (r) => nearbyAt(r, -70) },
+  { label: "Within about 10 m (-80)", color: "--band-3", value: (r) => nearbyAt(r, -80) },
+  { label: "Within about 30 m (-90)", color: "--band-4", value: (r) => nearbyAt(r, -90) },
+  { label: "Everything heard", color: "--band-5", value: (r) => (r.ble ? r.ble.total : null) },
+];
+const SOUND = [
+  { label: "Average", color: "--series-1", digits: 1, value: (r) => r.sound.avg_dbfs },
+  { label: "Background (quietest 10%)", color: "--series-2", digits: 1, value: (r) => r.sound.background_dbfs },
+];
 
 function buildCharts() {
-  for (const name of Object.keys(CHART_SERIES)) {
-    if (charts[name]) charts[name].destroy();
-    charts[name] = makeChart(`#chart-${name}`, CHART_SERIES[name]);
-  }
+  for (const c of Object.values(charts)) c.destroy();
+  charts.bands = lineChart("#chart-bands", BANDS, { alpha: 0.22 });
+  charts.sound = lineChart("#chart-sound", SOUND, { zero: false, fill: "start", alpha: 0.14 });
+  charts.bins = binsChart();
+}
+
+function fillSeries(chart, series, readings, maxGapMs) {
+  series.forEach((s, i) => {
+    const pts = readings.map((r) => {
+      const y = s.value(r);
+      return { x: r.ts, y: typeof y === "number" ? y : null };
+    });
+    chart.data.datasets[i].data = withBreaks(pts, maxGapMs);
+  });
+  chart.update();
 }
 
 function renderDetail() {
-  const device = state.devices.find((d) => d.device_id === state.selected);
-  $("#detail").hidden = !device;
-  if (!device) return;
-
-  $("#detail-name").textContent = device.location ? `${device.location} (${device.device_id})` : device.device_id;
-  const shown = state.hideInvalid ? state.readings.filter((r) => r.valid) : state.readings;
-  const invalid = state.readings.filter((r) => !r.valid).length;
-  $("#detail-count").textContent =
-    `${shown.length} readings shown` + (invalid ? `, ${invalid} flagged invalid` : "") +
-    (state.truncated ? `. Only the most recent ${MAX_READINGS} in this range are loaded.` : "");
-
-  for (const [name, series] of Object.entries(CHART_SERIES)) {
-    series.forEach((s, i) => {
-      charts[name].data.datasets[i].data = shown.map((r) => ({
-        x: r.ts, y: s.value(r), valid: r.valid, flags: r.flags || [],
-      }));
-    });
-    charts[name].update();
+  const d = state.devices.find((x) => x.device_id === state.selected);
+  if (!d || !state.detailOpen) {
+    $("#detail").hidden = true;
+    return;
   }
+  $("#detail").hidden = false;
+  const info = spotInfo(d);
+  $("#detail-title").textContent = placeName(d);
+  $("#detail-sub").textContent = [d.building, `updated ${ago(d.last_seen)}`].filter(Boolean).join(", ");
+  const latest = d.latest || {};
+  const lvl = levelText(info);
+  const stat = (label, value) => el("div", {}, [el("dt", { text: label }), el("dd", { text: value })]);
+  $("#detail-stats").replaceChildren(
+    stat("Busyness", lvl.text),
+    stat("Devices nearby", fmt(info.busy.current)),
+    stat("Noise", info.sound.current == null ? "No data" : info.sound.label.replace(" than usual", "")),
+  );
 
-  $("#raw").textContent = device.latest ? JSON.stringify(device.latest, null, 2) : "No reading yet.";
-  const id = encodeURIComponent(device.device_id);
-  $("#csv-device").href = `${API_BASE}/v1/readings.csv?device_id=${id}&include_invalid=true`;
+  const source = state.hours > BASELINE_H ? state.week[d.device_id] || [] : state.readings[d.device_id] || [];
+  const from = Date.now() - state.hours * 3_600_000;
+  const shown = validOf(source).filter((r) => r.ts >= from);
+  const gap = 3 * (latest.interval_s || 120) * 1000;
+  for (const c of [charts.bands, charts.sound]) {
+    c.options.scales.x.min = from;
+    c.options.scales.x.max = Date.now();
+  }
+  fillSeries(charts.bands, BANDS, shown, gap);
+  // A failed mic reads -120 dBFS; leave it out rather than plot silence.
+  fillSeries(charts.sound, SOUND, shown.map((r) => (r.sound && r.sound.avg_dbfs > MIC_FAILED_DBFS ? r : { ...r, sound: {} })), gap);
+
+  const ble = latest.ble || {};
+  const edges = Array.isArray(ble.rssi_edges) ? ble.rssi_edges : [];
+  const counts = Array.isArray(ble.rssi_counts) ? ble.rssi_counts : [];
+  const cut = edges.indexOf(state.cutoff);
+  charts.bins.data.labels = edges.length ? binLabels(edges) : [];
+  charts.bins.data.datasets[0].data = counts;
+  charts.bins.data.datasets[0].backgroundColor = counts.map((_, i) => cssVar(cut >= 0 && i <= cut ? "--series-1" : "--far"));
+  charts.bins.update();
+
+}
+
+// Team tools: the latest payload and CSV links follow the selected spot,
+// whether or not its drawer is open.
+function renderRaw() {
+  const d = state.devices.find((x) => x.device_id === state.selected);
+  $("#raw-name").textContent = d ? placeName(d) : "";
+  $("#raw").textContent = d && d.latest ? JSON.stringify(d.latest, null, 2) : "No reading yet.";
+  $("#csv-device").href = d ? `${API_BASE}/v1/readings.csv?device_id=${encodeURIComponent(d.device_id)}&include_invalid=true` : "#";
   $("#csv-all").href = `${API_BASE}/v1/readings.csv?include_invalid=true`;
 }
 
+// ---------- team tools ----------
+
+function renderHealth() {
+  $("#health-window").textContent = `last ${BASELINE_H} hours`;
+  const body = $("#health tbody");
+  body.replaceChildren();
+  for (const d of state.devices) {
+    const all = state.readings[d.device_id] || [];
+    const gaps = gapStats(all);
+    const failures = failuresInWindow(all);
+    const invalid = all.filter((r) => !r.valid).length;
+    const sys = (d.latest && d.latest.sys) || {};
+    const live = liveness(d.last_seen, d.latest && d.latest.interval_s);
+    const bad = (cond) => (cond ? "num bad" : "num");
+    body.append(el("tr", {}, [
+      el("td", { text: placeName(d) }),
+      el("td", {}, el("code", { text: d.device_id })),
+      el("td", { class: live === "live" ? "" : "bad", text: ago(d.last_seen) }),
+      el("td", { class: "num", text: String(gaps.count) }),
+      el("td", { class: bad(gaps.missed), text: String(gaps.missed) }),
+      el("td", { class: bad(failures), text: String(failures) }),
+      el("td", { class: bad(invalid), text: String(invalid) }),
+      el("td", { class: bad(sys.wifi_rssi <= -85), text: fmt(sys.wifi_rssi) }),
+      el("td", { class: "num", text: sys.awake_ms != null ? fmt(sys.awake_ms / 1000, 1) : "–" }),
+      el("td", { class: ["brownout", "crash"].includes(sys.boot) ? "bad" : "", text: sys.boot || "–" }),
+      el("td", { class: bad(sys.dropped), text: fmt(sys.dropped) }),
+      el("td", { text: (d.latest && d.latest.fw) || "–" }),
+    ]));
+  }
+}
+
+function renderCutoffs() {
+  const select = $("#cutoff");
+  const edges = state.devices.map((d) => d.latest && d.latest.ble && d.latest.ble.rssi_edges).find(Array.isArray)
+    || [-40, -45, -50, -55, -60, -65, -70, -75, -80, -85, -90, -95, -100];
+  if (select.options.length !== edges.length) {
+    select.replaceChildren(...edges.map((e) => el("option", { value: String(e), text: `${e} dBm${e === DEFAULT_CUTOFF ? " (sensor default)" : ""}` })));
+  }
+  select.value = String(state.cutoff);
+
+  const head = $("#cutoffs thead tr");
+  head.replaceChildren(el("th", { text: "Spot" }), el("th", { class: "num", text: "Now" }),
+    el("th", { class: "num", text: "24 h median" }), el("th", { class: "num", text: "24 h peak" }),
+    el("th", { class: "num", text: "All devices now" }));
+  const body = $("#cutoffs tbody");
+  body.replaceChildren();
+  const from = Date.now() - 24 * 3_600_000;
+  for (const d of state.devices) {
+    const readings = validOf(state.readings[d.device_id] || []);
+    const day = readings.filter((r) => r.ts >= from).map((r) => nearbyAt(r, state.cutoff)).filter((v) => v != null);
+    body.append(el("tr", {}, [
+      el("td", { text: placeName(d) }),
+      el("td", { class: "num", text: fmt(d.latest ? nearbyAt(d.latest, state.cutoff) : null) }),
+      el("td", { class: "num", text: fmt(median(day)) }),
+      el("td", { class: "num", text: day.length ? String(Math.max(...day)) : "–" }),
+      el("td", { class: "num", text: fmt(d.latest && d.latest.ble ? d.latest.ble.total : null) }),
+    ]));
+  }
+}
+
+function renderEditDevices() {
+  const select = $("#edit-device");
+  const current = select.value;
+  select.replaceChildren(...state.devices.map((d) => el("option", { value: d.device_id, text: `${placeName(d)} (${d.device_id})` })));
+  select.value = state.devices.some((d) => d.device_id === current) ? current : state.selected || "";
+  if (!current) fillEditForm();
+}
+
 function fillEditForm() {
-  const device = state.devices.find((d) => d.device_id === state.selected);
+  const d = state.devices.find((x) => x.device_id === $("#edit-device").value);
   const form = $("#edit");
   for (const name of ["location", "building", "lat", "lon", "notes"]) {
-    form.elements[name].value = device && device[name] != null ? device[name] : "";
+    form.elements[name].value = d && d[name] != null ? d[name] : "";
   }
   form.elements.key.value = "";
-}
-
-// ---------- data flow ----------
-
-async function loadSelected() {
-  if (!state.selected) return;
-  const data = await getJson(readingsPath(state.selected, state.hours));
-  state.readings = data.readings;
-  state.truncated = data.truncated;
-}
-
-async function refresh() {
-  const status = $("#status");
-  try {
-    state.devices = (await getJson("/v1/devices")).devices;
-    if (!state.devices.some((d) => d.device_id === state.selected)) {
-      state.selected = state.devices.length ? state.devices[0].device_id : null;
-      fillEditForm();
-    }
-    const [, ...windows] = await Promise.all([
-      loadSelected(),
-      ...state.devices.map((d) => getJson(readingsPath(d.device_id, HEALTH_WINDOW_H))),
-    ]);
-    state.devices.forEach((d, i) => { state.health[d.device_id] = gapStats(windows[i].readings); });
-    renderOverview();
-    renderHealth();
-    renderDetail();
-    status.className = "";
-    status.textContent = `Updated ${new Date().toLocaleTimeString()}. Refreshes every ${REFRESH_MS / 1000} s.`;
-  } catch (error) {
-    status.className = "error";
-    status.textContent = `Could not load data: ${error.message}`;
-  }
-}
-
-async function selectDevice(deviceId) {
-  if (deviceId === state.selected) return;
-  state.selected = deviceId;
-  state.readings = [];
-  fillEditForm();
-  renderOverview();
-  try {
-    await loadSelected();
-  } catch (error) {
-    $("#status").className = "error";
-    $("#status").textContent = `Could not load data: ${error.message}`;
-  }
-  renderDetail();
 }
 
 async function saveLocation(event) {
   event.preventDefault();
   const form = event.target, result = $("#edit-result");
+  const deviceId = $("#edit-device").value;
   const body = {};
   for (const name of ["location", "building", "notes"]) {
     body[name] = form.elements[name].value.trim() || null;
@@ -302,7 +689,7 @@ async function saveLocation(event) {
     const text = form.elements[name].value.trim();
     body[name] = text === "" ? null : Number(text);
     if (Number.isNaN(body[name])) {
-      result.className = "bad";
+      result.className = "small bad";
       result.textContent = `${name === "lat" ? "Latitude" : "Longitude"} must be a number.`;
       return;
     }
@@ -310,29 +697,137 @@ async function saveLocation(event) {
   const key = form.elements.key.value;
   form.elements.key.value = "";  // never kept after the request is built
   try {
-    const response = await fetch(`${API_BASE}/v1/devices/${encodeURIComponent(state.selected)}`, {
+    const response = await fetch(`${API_BASE}/v1/devices/${encodeURIComponent(deviceId)}`, {
       method: "PUT",
       headers: { "content-type": "application/json", "x-api-key": key },
       body: JSON.stringify(body),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(response.status === 401 ? "Wrong admin key." : data.message);
-    result.className = "muted";
+    result.className = "small muted";
     result.textContent = "Saved.";
     await refresh();
   } catch (error) {
-    result.className = "bad";
+    result.className = "small bad";
     result.textContent = `Not saved. ${error.message}`;
   }
 }
 
+// ---------- data flow ----------
+
+function renderAll() {
+  renderCards();
+  renderDetail();  // before the map, so fitting the pins knows whether the drawer is open
+  renderMap();
+  renderRaw();
+  renderHealth();
+  renderCutoffs();
+  renderEditDevices();
+}
+
+async function loadReadings(d) {
+  const now = Date.now();
+  const baseFrom = now - BASELINE_H * 3_600_000;
+  const have = state.readings[d.device_id];
+  const from = have && have.length ? now - OVERLAP_MS : baseFrom;
+  const data = await getJson(readingsPath(d.device_id, from));
+  state.readings[d.device_id] = mergeReadings(have || [], data.readings, baseFrom);
+  if (state.week[d.device_id]) {
+    state.week[d.device_id] = mergeReadings(state.week[d.device_id], data.readings, now - 168 * 3_600_000);
+  }
+}
+
+async function loadWeek(deviceId) {
+  if (state.week[deviceId]) return;
+  const data = await getJson(readingsPath(deviceId, Date.now() - 168 * 3_600_000));
+  state.week[deviceId] = data.readings;
+}
+
+function sortDevices(devices) {
+  // Modules carry "Module N" in notes; otherwise sort by name.
+  const key = (d) => {
+    const m = /Module\s+(\d+)/i.exec(d.notes || "");
+    return [m ? Number(m[1]) : 999, placeName(d)];
+  };
+  return devices.sort((a, b) => {
+    const [ka, na] = key(a), [kb, nb] = key(b);
+    return ka - kb || na.localeCompare(nb);
+  });
+}
+
+async function refresh() {
+  const status = $("#status");
+  try {
+    state.devices = sortDevices((await getJson("/v1/devices")).devices);
+    if (!state.devices.some((d) => d.device_id === state.selected)) {
+      const fromHash = decodeURIComponent(location.hash.replace(/^#spot=/, ""));
+      const hashed = state.devices.some((d) => d.device_id === fromHash);
+      state.selected = hashed ? fromHash : state.devices.length ? state.devices[0].device_id : null;
+      if (hashed) state.detailOpen = true;
+    }
+    await Promise.all(state.devices.map(loadReadings));
+    state.loaded = true;
+    renderAll();
+    status.className = "asof";
+    status.textContent = `As of ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}, refreshing every minute`;
+  } catch (error) {
+    status.className = "asof error";
+    status.textContent = `Could not load data: ${error.message}`;
+  }
+}
+
+async function selectSpot(deviceId) {
+  const wasOpen = state.detailOpen;
+  state.selected = deviceId;
+  state.detailOpen = true;
+  history.replaceState(null, "", `#spot=${encodeURIComponent(deviceId)}`);
+  if (state.hours > BASELINE_H) await loadWeek(deviceId).catch(() => {});
+  renderCards();
+  renderDetail();
+  renderMap();
+  if (!wasOpen) fitSpots();
+  const d = state.devices.find((x) => x.device_id === deviceId);
+  if (d && innerWidth <= 760) $("#detail").scrollIntoView({ behavior: "smooth", block: "start" });
+  renderRaw();
+  $("#edit-device").value = deviceId;
+  fillEditForm();
+}
+
+function closeDetail() {
+  state.detailOpen = false;
+  history.replaceState(null, "", location.pathname + location.search);
+  renderDetail();
+  fitSpots();
+}
+
+function readCutoff() {
+  try {
+    const saved = Number(localStorage.getItem("cutoff"));
+    if (saved) state.cutoff = saved;
+  } catch (_) { /* storage blocked: use the default */ }
+}
+
 function start() {
+  readCutoff();
   buildCharts();
   $("#refresh").addEventListener("click", refresh);
+  $("#close-detail").addEventListener("click", closeDetail);
+  $("#open-team").addEventListener("click", () => {
+    renderHealth();
+    renderCutoffs();
+    $("#team").showModal();
+  });
+  $("#close-team").addEventListener("click", () => $("#team").close());
+  $("#team").addEventListener("click", (event) => { if (event.target === $("#team")) $("#team").close(); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.detailOpen && !$("#team").open) closeDetail();
+  });
   $("#edit").addEventListener("submit", saveLocation);
-  $("#hide-invalid").addEventListener("change", (event) => {
-    state.hideInvalid = event.target.checked;
-    renderDetail();
+  $("#edit-device").addEventListener("change", fillEditForm);
+  $("#cutoff").addEventListener("change", (event) => {
+    state.cutoff = Number(event.target.value);
+    try { localStorage.setItem("cutoff", String(state.cutoff)); } catch (_) { /* fine */ }
+    renderAll();
   });
   for (const button of document.querySelectorAll(".segmented button")) {
     button.addEventListener("click", async () => {
@@ -340,18 +835,34 @@ function start() {
       for (const other of document.querySelectorAll(".segmented button")) {
         other.setAttribute("aria-pressed", String(other === button));
       }
-      await loadSelected().catch(() => {});
+      if (state.hours > BASELINE_H && state.selected) {
+        $("#status").textContent = "Loading 7 days…";
+        await loadWeek(state.selected).catch(() => {});
+        $("#status").textContent = `As of ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}, refreshing every minute`;
+      }
       renderDetail();
     });
   }
-  // Chart colours come from CSS variables, so rebuild when the theme flips.
+  // Colors come from CSS variables, so rebuild charts and tiles when the theme flips.
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     buildCharts();
-    renderDetail();
+    if (map && tiles) {
+      map.removeLayer(tiles);
+      tiles = tileLayer().addTo(map);
+    }
+    renderAll();
   });
+  window.addEventListener("resize", () => renderCards());
+  if (!location.hash) $("#status").textContent = "Loading…";
+  renderCards();
   refresh();
   setInterval(refresh, REFRESH_MS);
 }
 
-if (typeof document !== "undefined" && document.querySelector("#overview")) start();
-if (typeof module !== "undefined") module.exports = { gapStats, ago, fmt };
+if (typeof document !== "undefined" && document.querySelector("#cards")) start();
+if (typeof module !== "undefined") {
+  module.exports = {
+    gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, busyness, noise,
+    liveness, mergeReadings, withBreaks, binLabels,
+  };
+}
