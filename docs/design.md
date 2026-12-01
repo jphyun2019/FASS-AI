@@ -4,12 +4,12 @@ Nov 13, 2026 · @Jonathan Hyun
 
 ## 1. Scope
 
-Phase 1 gets real sensor numbers from five modules onto a web page, end to end, with no model in between.
+Phase 1 gets real sensor numbers from four modules (five were planned; module 5 was dropped on Dec 1, 2026) onto a web page, end to end, with no model in between.
 
 | In phase 1 | Deferred or dropped |
 | --- | --- |
 | Firmware for the XIAO ESP32S3 Sense: Bluetooth (BLE) device counts and sound level features | Camera person detection |
-| One build that flashes to all five boards | WiFi CSI |
+| One build that flashes to all four boards | WiFi CSI |
 | AWS backend: ingest endpoint, storage, read API | ML models, busyness score, per-location baseline normalization |
 | Test website showing raw readings per device | Mobile app and campus map |
 | A device simulator so backend and website can be built before hardware works | Ground-truth label collection tooling |
@@ -103,7 +103,7 @@ Addresses are held in a fixed 1,000-entry table in RAM that is cleared before up
 ### 4.5 Configuration and flashing
 
 - `secrets.h` (git-ignored) holds WiFi SSID, optional password, API URL, and API key. `secrets.example.h` is committed.
-- All five boards get the same binary. `scripts/flash.sh` builds once and uploads to whichever board is plugged in, then prints its device ID and MAC (needed for DukeReg).
+- All four boards get the same binary. `scripts/flash.sh` builds once and uploads to whichever board is plugged in, then prints its device ID and MAC (needed for DukeReg).
 - A `DEV_MODE` build flag replaces deep sleep with a plain delay and keeps serial output on. Without it, the USB serial port disappears each time the board sleeps, which makes debugging painful.
 - A board in deep sleep will not accept a flash. Hold the BOOT button while plugging it in to force download mode.
 
@@ -322,7 +322,7 @@ Nine steps, each ending in a check a person can run. Claude Code should stop aft
 | 6. Upload | WiFi connect, HTTPS POST, full payload, tested on a phone hotspot. Run directly on DukeOpen instead (Dec 1, 2026), since the first board was already registered | A real reading from the board appears on the website |
 | 7. Sleep, retries, battery | Deep sleep cycle, RTC retry buffer, `seq`, production build | One board runs 24 hours on battery with no gaps longer than two intervals. Turning the hotspot off for 15 minutes loses no readings. Battery runtime is recorded. Shortened on Dec 1, 2026: 22 minutes on battery with no gaps, a forced-failure build plus a real WiFi dropout for the retry buffer, and runtime estimated from awake time |
 | 8. Campus network | Register MACs in DukeReg, switch to DukeOpen | The board uploads from at least two target rooms. Skipped on Dec 1, 2026: boards already upload over DukeOpen, but WiFi in the target rooms is untested (one test spot read -89 dBm, where joins start failing) |
-| 9. Deploy five | Flash all boards, set locations through the website, place modules | All five report for 48 hours. Team reviews the charts and tunes the RSSI threshold |
+| 9. Deploy four | Flash all boards, set locations through the website, place modules | All four report for 48 hours. Team reviews the charts and tunes the RSSI threshold. Dec 1, 2026: modules 1 to 4 flashed and uploading (xiao-af3838, xiao-af386c, xiao-af37a8, xiao-af3830) |
 
 Steps 2 to 3 and steps 4 to 5 do not depend on each other, so two people can run them in parallel. Step 8 has the most outside risk (network coverage and registration), so start the DukeReg registration during step 4.
 

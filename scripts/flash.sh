@@ -5,8 +5,8 @@
 #   2. Put it in download mode: hold B (BOOT), tap R (RESET), release B.
 #   3. ./scripts/flash.sh            (production build; or: ./scripts/flash.sh dev)
 #   4. Press R once to start the new firmware.
-set -euo pipefail
-cd "$(dirname "$0")/../firmware"
+set -uo pipefail
+cd "$(dirname "$0")/../firmware" || exit 1
 
 ENV="${1:-prod}"
 
@@ -15,25 +15,30 @@ if [ ! -f include/secrets.h ]; then
   exit 1
 fi
 
-port="$(ls /dev/cu.usbmodem* 2>/dev/null | head -1 || true)"
+port="$(ls /dev/cu.usbmodem* 2>/dev/null | head -1)"
 if [ -z "$port" ]; then
   echo "No board found. Plug it into this computer, hold B, tap R, release B, then rerun." >&2
   exit 1
 fi
 
-# Read the MAC first and leave the board in download mode for the upload.
-mac="$(pio pkg exec -p tool-esptool -- esptool --port "$port" --after no-reset read-mac 2>/dev/null \
-  | awk '/^MAC:/ { print toupper($2); exit }')"
-if [ -z "$mac" ]; then
-  echo "Board on $port did not answer. Put it in download mode again (hold B, tap R, release B)." >&2
-  exit 1
-fi
+echo "Flashing the $ENV build to the board on $port ..."
+log="$(mktemp)"
+pio run -e "$ENV" -t upload --upload-port "$port" 2>&1 | tee "$log"
+status=${PIPESTATUS[0]}
+mac="$(awk '/^MAC:/ { print toupper($2); exit }' "$log")"
+rm -f "$log"
 
-pio run -e "$ENV" -t upload --upload-port "$port"
-
-hex="${mac//:/}"
 echo
+if [ "$status" -ne 0 ]; then
+  echo "Flash FAILED (see above). Put the board in download mode again (hold B, tap R, release B) and rerun." >&2
+  exit "$status"
+fi
 echo "Flashed $ENV build."
-echo "  device ID:  xiao-$(echo "${hex: -6}" | tr 'A-Z' 'a-z')"
-echo "  WiFi MAC:   $mac   (register this on DukeReg)"
+if [ -n "$mac" ]; then
+  hex="${mac//:/}"
+  echo "  device ID:  xiao-$(echo "${hex: -6}" | tr 'A-Z' 'a-z')"
+  echo "  WiFi MAC:   $mac   (register this on DukeReg)"
+else
+  echo "  (MAC not found in the output; look for the 'MAC:' line above)"
+fi
 echo "Press R (reset) once to start it."
