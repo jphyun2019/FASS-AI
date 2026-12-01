@@ -37,9 +37,11 @@ def test_sample_payload_is_valid(validator, sample):
 def test_sample_has_exactly_the_contract_fields(sample):
     """Guards against a field being renamed or dropped from the sample (section 5)."""
     assert set(sample) == {"device_id", "fw", "seq", "age_s", "interval_s", "ble", "sound", "sys"}
-    assert set(sample["ble"]) == {"scan_ms", "total", "strong", "random_addr", "rssi_threshold", "overflow"}
+    assert set(sample["ble"]) == {
+        "scan_ms", "total", "strong", "random_addr", "rssi_threshold", "overflow", "rssi_edges", "rssi_counts",
+    }
     assert set(sample["sound"]) == {"sample_ms", "avg_dbfs", "background_dbfs", "peak_dbfs", "std_db"}
-    assert set(sample["sys"]) == {"wifi_rssi", "awake_ms", "upload_failures"}
+    assert set(sample["sys"]) == {"wifi_rssi", "awake_ms", "upload_failures", "boot", "dropped"}
 
 
 def _leaf_paths(obj, prefix=()):
@@ -81,6 +83,11 @@ def test_every_field_is_required(validator, sample, path):
         (("sound", "avg_dbfs"), "-41.2"),
         (("sound", "std_db"), None),
         (("sys", "wifi_rssi"), "-61"),
+        (("ble", "rssi_counts"), {"0": 1}),
+        (("ble", "rssi_counts"), [1, 2.5]),
+        (("ble", "rssi_edges"), ["-40"]),
+        (("sys", "boot"), 1),
+        (("sys", "dropped"), "0"),
     ],
 )
 def test_wrong_types_are_rejected(validator, sample, path, bad_value):
@@ -99,6 +106,8 @@ def test_wrong_types_are_rejected(validator, sample, path, bad_value):
         (("ble", "total"), 9999),      # above the 1000-entry table
         (("sound", "peak_dbfs"), 3.0), # above 0 dBFS
         (("sound", "avg_dbfs"), -41),  # integer where a float is usual
+        (("ble", "rssi_counts"), [-1]),  # wrong length and negative
+        (("sys", "boot"), "reboot"),     # not a known value
     ],
 )
 def test_implausible_values_pass_schema_for_flagging(validator, sample, path, odd_value):

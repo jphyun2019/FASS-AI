@@ -56,15 +56,26 @@ as in `.env`).
 ```sh
 cd firmware
 pio test -e native                      # unit tests for src/features.cpp
+pio run -e prod -t upload               # what the modules run
 pio run -e dev -t upload && pio device monitor
+pio run -e retrytest -t upload          # retry buffer check, see below
 pio run -e sleeptest -t upload          # battery check, see below
 ```
 
+The `prod` build takes one reading per wake: a 10 second BLE scan and sound
+sample, then an upload over WiFi, then deep sleep for the rest of the 5
+minutes. It prints nothing. Readings that fail to upload wait in RTC memory
+(up to 8) and go out on the next successful wake with their `age_s`.
+
 The `dev` build takes one reading a minute: a 10 second BLE scan and sound
 sample, then an upload over WiFi. It prints the counts, sound levels, the
-upload result, and a bar graph of Bluetooth signal strength. Deep sleep and
-the retry buffer come in step 7. To read a board's WiFi MAC (for DukeReg)
+upload result, and a bar graph of Bluetooth signal strength. To read a board's WiFi MAC (for DukeReg)
 without flashing it: `pio pkg exec -p tool-esptool -- esptool read-mac`.
+
+The `retrytest` build is `prod` with a 60 second interval whose first three
+uploads after power-up are skipped on purpose. On the fourth wake all four
+readings should reach the server, 60 seconds apart, with `age_s` of about
+180, 120, 60, and 0.
 
 The `sleeptest` build checks that the battery module keeps the board powered
 through deep sleep. The board wakes every 60 seconds and blinks once. Each
@@ -73,4 +84,5 @@ and open `pio device monitor`. For 15 seconds after power-up it prints the
 wake count of the last five runs, newest first. The battery run is the first
 of the earlier runs. Pressing RESET adds a run but keeps the earlier counts.
 
-A board in deep sleep will not accept a flash. Hold BOOT while plugging it in.
+A board in deep sleep will not accept a flash. Hold BOOT while plugging it
+in, or hold BOOT, press and release RESET, then release BOOT.

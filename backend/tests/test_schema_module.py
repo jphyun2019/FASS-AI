@@ -32,7 +32,7 @@ def _mutations(sample):
             removed = copy.deepcopy(sample)
             del (removed if section is None else removed[section])[key]
             yield removed
-            for value in (None, "x", "", 7, -7, 7.0, 7.5, True, False, [], {}):
+            for value in (None, "x", "", 7, -7, 7.0, 7.5, True, False, [], [7, -7], [7.0], [7.5], ["x"], [None], {}):
                 changed = copy.deepcopy(sample)
                 (changed if section is None else changed[section])[key] = value
                 yield changed
@@ -62,15 +62,59 @@ def test_flag_outliers(sample):
     assert schema.flag_outliers(sample) == []
     sample["ble"]["total"] = 1000
     sample["ble"]["strong"] = 1000
+    sample["ble"]["rssi_counts"] = [1000] + [0] * 13
     sample["sound"]["peak_dbfs"] = 0
     assert schema.flag_outliers(sample) == []  # boundaries are plausible
     sample["ble"]["total"] = 1001
+    sample["ble"]["rssi_counts"][0] = 1001
+    sample["ble"]["strong"] = 1001
     sample["sound"]["std_db"] = -0.1
     sample["age_s"] = -5
     sample["interval_s"] = 0
     assert set(schema.flag_outliers(sample)) == {
-        "ble.total_above_table_size", "sound.std_db_negative", "age_s_negative", "interval_s_not_positive",
+        "ble.total_above_table_size", "ble.strong_above_table_size", "sound.std_db_negative",
+        "age_s_negative", "interval_s_not_positive",
     }
+
+
+@pytest.mark.parametrize(
+    "change, flag",
+    [
+        (lambda b: b.update(rssi_counts=b["rssi_counts"][:-1]), "ble.rssi_counts_length"),
+        (lambda b: b.update(rssi_counts=[-1, 1] + b["rssi_counts"][2:]), "ble.rssi_counts_negative"),
+        (lambda b: b["rssi_counts"].__setitem__(13, 3), "ble.rssi_counts_sum_not_total"),
+        (lambda b: b.update(rssi_edges=b["rssi_edges"][::-1]), "ble.rssi_edges_not_descending"),
+        (lambda b: b.update(strong=12, total=42), "ble.strong_disagrees_with_bins"),
+    ],
+    ids=["length", "negative", "sum", "order", "strong"],
+)
+def test_bin_flags(sample, change, flag):
+    change(sample["ble"])
+    assert flag in schema.flag_outliers(sample)
+
+
+def test_moving_a_device_between_bins_keeps_the_reading_valid(sample):
+    counts = sample["ble"]["rssi_counts"]
+    counts[13] -= 1  # the weakest bin gives one device
+    counts[7] += 1   # to just below the threshold
+    assert schema.flag_outliers(sample) == []
+
+
+def test_threshold_off_the_bin_edges_skips_the_strong_cross_check(sample):
+    sample["ble"]["rssi_threshold"] = -72
+    assert schema.flag_outliers(sample) == []
+
+
+@pytest.mark.parametrize("boot", sorted(schema.BOOT_VALUES))
+def test_known_boot_values_are_plausible(sample, boot):
+    sample["sys"]["boot"] = boot
+    assert schema.flag_outliers(sample) == []
+
+
+def test_unknown_boot_and_negative_dropped_are_flagged(sample):
+    sample["sys"]["boot"] = "reboot"
+    sample["sys"]["dropped"] = -1
+    assert {"sys.boot_unknown", "sys.dropped_negative"} <= set(schema.flag_outliers(sample))
 
 
 def _load_simulator():

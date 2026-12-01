@@ -81,7 +81,7 @@ All durations and the interval are constants in `config.h`.
 
 - Passive scan (the module never transmits), duplicates filtered per address.
 - For each address seen, keep the strongest RSSI and whether the address type is random.
-- Output: `total` unique addresses, `strong` count at or above the RSSI threshold (default -70 dBm), `random_addr` count.
+- Output: `total` unique addresses, `strong` count at or above the RSSI threshold (default -70 dBm), `random_addr` count, and a count per 5 dB signal bin from -40 to -100 dBm.
 - The -70 dBm threshold for "likely in the same room" is a starting guess. It needs tuning per room.
 
 Addresses are held in a fixed 1,000-entry table in RAM that is cleared before upload. If it fills, the payload sets `overflow: true`. The table started at 500 entries and was raised on Nov 19, 2026, after a busy indoor scan saw 465 unique addresses.
@@ -129,7 +129,7 @@ Every upload is one JSON document of this shape. Firmware, simulator, backend, a
 ```json
 {
   "device_id": "xiao-a1b2c3",
-  "fw": "0.1.0",
+  "fw": "0.2.0",
   "seq": 1234,
   "age_s": 0,
   "interval_s": 300,
@@ -139,7 +139,9 @@ Every upload is one JSON document of this shape. Firmware, simulator, backend, a
     "strong": 11,
     "random_addr": 35,
     "rssi_threshold": -70,
-    "overflow": false
+    "overflow": false,
+    "rssi_edges": [-40, -45, -50, -55, -60, -65, -70, -75, -80, -85, -90, -95, -100],
+    "rssi_counts": [0, 1, 2, 1, 2, 2, 3, 4, 5, 6, 5, 4, 5, 2]
   },
   "sound": {
     "sample_ms": 10000,
@@ -151,7 +153,9 @@ Every upload is one JSON document of this shape. Firmware, simulator, backend, a
   "sys": {
     "wifi_rssi": -61,
     "awake_ms": 14800,
-    "upload_failures": 0
+    "upload_failures": 0,
+    "boot": "sleep",
+    "dropped": 0
   }
 }
 ```
@@ -160,6 +164,9 @@ Rules:
 
 - The server adds `ts` (arrival time minus `age_s`) and `valid`. The device never sends a timestamp.
 - Scan durations and thresholds travel with every reading, so readings taken with different settings can be told apart later.
+- `ble.rssi_counts` splits `total` by each address's strongest signal into the bins given by `ble.rssi_edges` (strongest first, one more bin than edges). With the bins, the "strong" cutoff can be re-tuned on the server, including for past readings. Ingest flags counts that do not add up to `total`, and a `strong` that disagrees with the bins when `rssi_threshold` is a bin edge.
+- `sys.boot` says why the board started this wake: `sleep` (timer), `power` (power-up, reset button, or flash), `brownout` (supply dipped), or `crash` (panic or watchdog). `sys.dropped` counts readings lost to a full retry buffer since power-up.
+- Schema version 2 (firmware 0.2.0, Dec 1, 2026) added `rssi_edges`, `rssi_counts`, `boot`, and `dropped`. Version 1 readings were test data only.
 - No field may contain a Bluetooth address or any value derived from one.
 - New fields may be added. Existing fields are not renamed or removed without bumping `fw` and the schema version.
 

@@ -1,26 +1,30 @@
-// Development build: each cycle runs the BLE scan and the sound sample
-// together, then turns Bluetooth off, joins WiFi, and uploads the reading
-// (docs/design.md section 4.1). It prints one block of counts, levels, the
-// upload result, and a signal-strength bar graph over serial. Deep sleep,
-// the retry buffer, and a seq that survives sleep come in step 7.
+// The wake cycle (docs/design.md section 4.1): BLE scan and sound sample
+// together, then Bluetooth off, WiFi on, and upload of this reading plus any
+// left in the retry buffer.
+//
+// Production build: one cycle per wake, then deep sleep for the rest of
+// INTERVAL_S. Nothing is printed.
+// DEV_MODE build: the same cycle every DEV_INTERVAL_S with a plain delay
+// instead of deep sleep, printing one block per reading: counts, levels,
+// the upload result, and a signal-strength bar graph.
 #include <Arduino.h>
 #include <esp_mac.h>
+#include <esp_sleep.h>
 
 #include <stdarg.h>
 
 #include "ble_scan.h"
 #include "config.h"
 #include "features.h"
+#include "rtc_store.h"
 #include "sound.h"
 #include "uploader.h"
 
-#ifndef DEV_MODE
-#error "Only the DEV_MODE build exists until step 7 adds the deep-sleep cycle."
-#endif
-
 namespace {
 
-constexpr size_t kLevels = sizeof(DEV_RSSI_LEVELS) / sizeof(DEV_RSSI_LEVELS[0]);
+constexpr size_t kEdges = sizeof(RSSI_BIN_EDGES) / sizeof(RSSI_BIN_EDGES[0]);
+constexpr size_t kBins = kEdges + 1;
+static_assert(kEdges <= features::kMaxRssiEdges, "too many RSSI_BIN_EDGES");
 
 // The whole cycle's output is built here and printed in one call.
 char out[2048];
@@ -54,87 +58,139 @@ void put_bar(const char* label, unsigned count, unsigned biggest) {
   put("%*s %u\n", static_cast<int>(DEV_BAR_WIDTH - len), "", count);
 }
 
-// Bucket i holds devices whose best signal is in [edge i, edge i-1).
-// Counted before the table is wiped; the graph is printed from the counts.
-void bucket_counts(const features::AddressTable& t, unsigned total, unsigned counts[kLevels + 1]) {
-  unsigned above = 0;
-  for (size_t i = 0; i < kLevels; i++) {
-    const unsigned at_or_above = t.count_at_or_above(DEV_RSSI_LEVELS[i]);
-    counts[i] = at_or_above - above;
-    above = at_or_above;
-  }
-  counts[kLevels] = total - above;
-}
-
-void put_ble_graph(const unsigned counts[kLevels + 1]) {
+// Bar graph of the payload's signal-strength bins, strongest first.
+void put_ble_graph(const uint16_t counts[kBins]) {
   unsigned biggest = 0;
-  for (size_t i = 0; i <= kLevels; i++) biggest = counts[i] > biggest ? counts[i] : biggest;
+  for (size_t i = 0; i < kBins; i++) biggest = counts[i] > biggest ? counts[i] : biggest;
 
   put("  signal (dBm)  | devices\n");
   char label[24];
-  for (size_t i = 0; i <= kLevels; i++) {
+  for (size_t i = 0; i < kBins; i++) {
     if (i == 0)
-      snprintf(label, sizeof(label), ">= %d", DEV_RSSI_LEVELS[0]);
-    else if (i == kLevels)
-      snprintf(label, sizeof(label), "< %d", DEV_RSSI_LEVELS[kLevels - 1]);
+      snprintf(label, sizeof(label), ">= %d", RSSI_BIN_EDGES[0]);
+    else if (i == kEdges)
+      snprintf(label, sizeof(label), "< %d", RSSI_BIN_EDGES[kEdges - 1]);
     else
-      snprintf(label, sizeof(label), "%d to %d", DEV_RSSI_LEVELS[i], DEV_RSSI_LEVELS[i - 1] - 1);
+      snprintf(label, sizeof(label), "%d to %d", RSSI_BIN_EDGES[i], RSSI_BIN_EDGES[i - 1] - 1);
     put_bar(label, counts[i], biggest);
-    if (i < kLevels && DEV_RSSI_LEVELS[i] == RSSI_THRESHOLD_DBM)
+    if (i < kEdges && RSSI_BIN_EDGES[i] == RSSI_THRESHOLD_DBM)
       put("  ------------- strong above, weak below (threshold %d dBm)\n", RSSI_THRESHOLD_DBM);
   }
 }
 
-char device_id[12];
-uint32_t seq = 0;              // readings taken since boot; step 7 keeps it across sleep
-uint32_t upload_failures = 0;  // since boot
+features::Boot boot_reason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_DEEPSLEEP:
+      return features::Boot::Sleep;
+    case ESP_RST_BROWNOUT:
+    case ESP_RST_PWR_GLITCH:
+      return features::Boot::Brownout;
+    case ESP_RST_PANIC:
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+    case ESP_RST_CPU_LOCKUP:
+      return features::Boot::Crash;
+    default:  // power-on, reset button, USB or software reset (flashing)
+      return features::Boot::Power;
+  }
+}
 
-// Joins WiFi, sends the reading, and adds one "upload" line to the output.
-void upload(features::Reading& r, uint32_t cycle_start) {
+#ifdef DEV_MODE
+constexpr uint32_t kIntervalS = DEV_INTERVAL_S;
+#else
+constexpr uint32_t kIntervalS = INTERVAL_S;
+#endif
+
+char device_id[12];
+features::Boot boot = features::Boot::Power;  // this wake's; set in setup()
+
+features::Reading to_payload(const features::StoredReading& s, bool current, int wifi_rssi,
+                             uint32_t cycle_start) {
+  features::Reading r{};
+  r.device_id = device_id;
+  r.fw = FW_VERSION;
+  r.seq = s.seq;
+  // Section 5: age_s is 0 unless the reading waited in the retry buffer.
+  r.age_s = current ? 0 : features::age_seconds(s.taken_us, rtc_now_us());
+  r.interval_s = kIntervalS;
+  r.scan_ms = BLE_SCAN_MS;
+  r.ble = s.ble;
+  r.rssi_threshold = RSSI_THRESHOLD_DBM;
+  r.sample_ms = SOUND_SAMPLE_MS;
+  r.sound = s.sound;
+  r.wifi_rssi = wifi_rssi;
+  r.awake_ms = current ? millis() - cycle_start : s.awake_ms;
+  r.upload_failures = s.upload_failures;
+  r.rssi_edges = RSSI_BIN_EDGES;
+  r.rssi_edge_count = kEdges;
+  r.rssi_counts = s.rssi_counts;
+  r.boot = s.boot;
+  r.dropped = s.dropped;
+  return r;
+}
+
+// Sends everything in the retry buffer, oldest first, stopping at the first
+// failure. The current reading, if any, is already the newest entry.
+void upload_pending(uint32_t cycle_start) {
+  RtcState& rtc = rtc_state();
+  if (rtc.pending.empty()) return;
+  if (rtc.seq <= TEST_FAILED_UPLOADS) {
+    rtc.upload_failures++;
+    put("upload            skipped on purpose (retry test), %u waiting\n",
+        static_cast<unsigned>(rtc.pending.count));
+    return;
+  }
   const uint32_t t0 = millis();
   int rssi = 0;
   if (!wifi_connect(WIFI_CONNECT_TIMEOUT_MS, &rssi)) {
-    upload_failures++;
-    put("upload            failed: WiFi did not connect within %u s\n",
-        static_cast<unsigned>(WIFI_CONNECT_TIMEOUT_MS / 1000));
+    rtc.upload_failures++;
     wifi_off();
+    put("upload            failed: WiFi did not connect within %u s, %u waiting\n",
+        static_cast<unsigned>(WIFI_CONNECT_TIMEOUT_MS / 1000),
+        static_cast<unsigned>(rtc.pending.count));
     return;
   }
   const uint32_t t1 = millis();
-  r.wifi_rssi = rssi;
-  r.awake_ms = millis() - cycle_start;
-  char json[512];
-  const size_t len = features::format_payload(r, json, sizeof(json));
-  if (len == 0) {
-    upload_failures++;
-    put("upload            failed: payload did not fit in %u bytes\n",
-        static_cast<unsigned>(sizeof(json)));
-    wifi_off();
-    return;
+  unsigned sent = 0, from_buffer = 0;
+  int status = 0;
+  char reply[160] = "";
+  while (!rtc.pending.empty()) {
+    const features::StoredReading& s = rtc.pending.oldest();
+    const bool current = s.seq == rtc.seq;
+    const features::Reading r = to_payload(s, current, rssi, cycle_start);
+    char json[768];
+    const size_t len = features::format_payload(r, json, sizeof(json));
+    if (len == 0) {  // cannot happen with these field sizes; drop rather than retry forever
+      rtc.pending.pop_oldest();
+      continue;
+    }
+    status = upload_json(json, len, HTTP_TIMEOUT_MS, reply, sizeof(reply));
+    if (status == 400) {  // the server will never accept it; do not block the rest
+      rtc.upload_failures++;
+      rtc.pending.pop_oldest();
+      continue;
+    }
+    if (status != 201 && status != 200) {  // 200: server already had it
+      rtc.upload_failures++;
+      break;
+    }
+    rtc.pending.pop_oldest();
+    sent++;
+    if (!current) from_buffer++;
   }
-  char reply[160];
-  const int status = upload_json(json, len, HTTP_TIMEOUT_MS, reply, sizeof(reply));
   const uint32_t t2 = millis();
   wifi_off();
-  if (status != 201 && status != 200) upload_failures++;
-  put("upload            %s %d, wifi %d dBm, join %.1f s, post %.1f s: %s\n",
-      status > 0 ? "HTTP" : "error", status, rssi, (t1 - t0) / 1000.0, (t2 - t1) / 1000.0, reply);
+  put("upload            %s %d, sent %u (%u from retry buffer), %u waiting, wifi %d dBm, "
+      "join %.1f s, post %.1f s: %s\n",
+      status > 0 ? "HTTP" : "error", status, sent, from_buffer,
+      static_cast<unsigned>(rtc.pending.count), rssi, (t1 - t0) / 1000.0,
+      (t2 - t1) / 1000.0, reply);
 }
 
-}  // namespace
-
-void setup() {
-  Serial.begin(115200);
-  const uint32_t start = millis();
-  while (!Serial && millis() - start < 5000) delay(10);
-  uint8_t mac[6];
-  esp_efuse_mac_get_default(mac);
-  features::format_device_id(mac, device_id);
-}
-
-void loop() {
-  const uint32_t cycle_start = millis();
-  seq++;
+void run_cycle(uint32_t cycle_start) {
+  RtcState& rtc = rtc_state();
+  rtc.seq++;
   used = 0;
 
   const bool scanning = ble_scan_begin(BLE_SCAN_MS);
@@ -143,45 +199,83 @@ void loop() {
   const bool sound_ok = sound_measure(SOUND_SAMPLE_MS, &sound, &frames);
   const bool scanned = scanning && ble_scan_end(BLE_SCAN_MS + 2000);
 
-  put("\n== reading %u ", static_cast<unsigned>(seq));
+  put("\n== reading %u ", static_cast<unsigned>(rtc.seq));
   for (int i = 0; i < 50; i++) put("=");
   put("\n");
+  features::StoredReading taken{};
   if (scanned) {
     const features::AddressTable& t = ble_table();
     const features::BleCounts c = t.counts(RSSI_THRESHOLD_DBM);
     put("bluetooth         %u devices, %u strong (>= %d dBm), %u random-address%s\n",
         static_cast<unsigned>(c.total), static_cast<unsigned>(c.strong), RSSI_THRESHOLD_DBM,
         static_cast<unsigned>(c.random_addr), c.overflow ? ", TABLE FULL" : "");
-    put_sound(sound_ok, sound);
-
-    // A failed mic still uploads: its levels read -120 dBFS on the website.
-    features::Reading r{};
-    r.device_id = device_id;
-    r.fw = FW_VERSION;
-    r.seq = seq;
-    r.age_s = 0;
-    r.interval_s = DEV_INTERVAL_S;
-    r.scan_ms = BLE_SCAN_MS;
-    r.ble = c;
-    r.rssi_threshold = RSSI_THRESHOLD_DBM;
-    r.sample_ms = SOUND_SAMPLE_MS;
-    r.sound = sound;
-    r.upload_failures = upload_failures;
-    unsigned buckets[kLevels + 1];
-    bucket_counts(t, c.total, buckets);
-    ble_wipe();  // counts are copied; no address stays in RAM during upload
-    upload(r, cycle_start);
-    put_ble_graph(buckets);
+    taken.seq = rtc.seq;
+    taken.taken_us = rtc_now_us();
+    taken.upload_failures = rtc.upload_failures;
+    taken.ble = c;
+    taken.sound = sound;  // a failed mic still uploads: -120 dBFS on the website
+    features::rssi_histogram(t, RSSI_BIN_EDGES, kEdges, taken.rssi_counts);
+    taken.boot = boot;
+    taken.dropped = rtc.pending.dropped;
+    rtc.pending.push(taken);
   } else {
-    // No upload: zero devices would look like an empty room. The skipped
+    // Not stored: zero devices would look like an empty room. The skipped
     // seq shows up as a gap on the website.
-    put("bluetooth         scan %s, reading not uploaded\n",
+    put("bluetooth         scan %s, reading not kept\n",
         scanning ? "did not finish in time" : "failed to start");
-    put_sound(sound_ok, sound);
-    ble_wipe();
   }
+  ble_wipe();  // counts are copied; no address stays in RAM during upload
+  put_sound(sound_ok, sound);
 
+  upload_pending(cycle_start);
+
+  // A current reading that did not go out waits with this cycle's awake time.
+  if (!rtc.pending.empty() && rtc.pending.newest().seq == rtc.seq)
+    rtc.pending.newest().awake_ms = millis() - cycle_start;
+
+  if (scanned) put_ble_graph(taken.rssi_counts);
+}
+
+void read_device_id() {
+  uint8_t mac[6];
+  esp_efuse_mac_get_default(mac);
+  features::format_device_id(mac, device_id);
+}
+
+}  // namespace
+
+#ifdef DEV_MODE
+
+void setup() {
+  Serial.begin(115200);
+  const uint32_t start = millis();
+  while (!Serial && millis() - start < 5000) delay(10);
+  read_device_id();
+  boot = boot_reason();
+}
+
+void loop() {
+  const uint32_t cycle_start = millis();
+  run_cycle(cycle_start);
+  boot = features::Boot::Sleep;  // dev build: later readings stand in for timer wakes
   Serial.print(out);
   const uint32_t elapsed = millis() - cycle_start;
-  if (elapsed < DEV_INTERVAL_S * 1000) delay(DEV_INTERVAL_S * 1000 - elapsed);
+  if (elapsed < kIntervalS * 1000) delay(kIntervalS * 1000 - elapsed);
 }
+
+#else
+
+void setup() {
+  read_device_id();
+  boot = boot_reason();
+  run_cycle(0);  // millis() counts from this wake
+  const uint64_t awake_us = static_cast<uint64_t>(millis()) * 1000;
+  const uint64_t interval_us = static_cast<uint64_t>(kIntervalS) * 1000000;
+  const uint64_t sleep_us = awake_us + 1000000 < interval_us ? interval_us - awake_us : 1000000;
+  esp_sleep_enable_timer_wakeup(sleep_us);
+  esp_deep_sleep_start();
+}
+
+void loop() {}
+
+#endif

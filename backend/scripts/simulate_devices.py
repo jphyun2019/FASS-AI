@@ -16,7 +16,9 @@ import time
 import urllib.error
 import urllib.request
 
-FW = "sim-0.1.0"
+FW = "sim-0.2.0"
+RSSI_EDGES = list(range(-40, -101, -5))  # same bins as firmware 0.2.0
+THRESHOLD = -70
 
 
 def device_ids(count):
@@ -31,7 +33,8 @@ def make_payload(device_id, seq, interval_s, now=None, rng=random):
     busy = min(1.0, max(0.0, wave * (0.5 + 0.1 * index) + rng.gauss(0, 0.05)))
 
     total = int(5 + busy * 80 + rng.uniform(0, 5))
-    strong = int(total * rng.uniform(0.2, 0.4))
+    counts = _bins(total, int(total * rng.uniform(0.2, 0.4)), rng)
+    strong = sum(counts[: RSSI_EDGES.index(THRESHOLD) + 1])
     random_addr = int(total * rng.uniform(0.7, 0.9))
     background = -60 + busy * 20 + rng.gauss(0, 1)
     avg = background + 4 + busy * 4
@@ -46,8 +49,10 @@ def make_payload(device_id, seq, interval_s, now=None, rng=random):
             "total": total,
             "strong": strong,
             "random_addr": random_addr,
-            "rssi_threshold": -70,
+            "rssi_threshold": THRESHOLD,
             "overflow": False,
+            "rssi_edges": RSSI_EDGES,
+            "rssi_counts": counts,
         },
         "sound": {
             "sample_ms": 10000,
@@ -60,8 +65,23 @@ def make_payload(device_id, seq, interval_s, now=None, rng=random):
             "wifi_rssi": int(-55 - 3 * index + rng.gauss(0, 2)),
             "awake_ms": int(14000 + rng.uniform(0, 2000)),
             "upload_failures": 0,
+            "boot": "sleep",
+            "dropped": 0,
         },
     }
+
+
+def _bins(total, strong, rng):
+    """Spread total devices over the signal bins: `strong` of them at or above
+    THRESHOLD, the rest below, weighted toward the weak end like real scans."""
+    cut = RSSI_EDGES.index(THRESHOLD) + 1
+    counts = [0] * (len(RSSI_EDGES) + 1)
+    for _ in range(strong):
+        counts[rng.choices(range(cut), weights=range(1, cut + 1))[0]] += 1
+    weak = range(cut, len(counts))
+    for _ in range(total - strong):
+        counts[rng.choices(weak, weights=range(1, len(weak) + 1))[0]] += 1
+    return counts
 
 
 def post(url, key, payload):

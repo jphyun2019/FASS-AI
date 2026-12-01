@@ -1,6 +1,6 @@
 {
   "device_id": "xiao-a1b2c3",
-  "fw": "0.1.0",
+  "fw": "0.2.0",
   "seq": 1234,
   "age_s": 0,
   "interval_s": 300,
@@ -10,7 +10,9 @@
     "strong": 11,
     "random_addr": 35,
     "rssi_threshold": -70,
-    "overflow": false
+    "overflow": false,
+    "rssi_edges": [-40, -45, -50, -55, -60, -65, -70, -75, -80, -85, -90, -95, -100],
+    "rssi_counts": [0, 1, 2, 1, 2, 2, 3, 4, 5, 6, 5, 4, 5, 2]
   },
   "sound": {
     "sample_ms": 10000,
@@ -22,6 +24,8 @@
   "sys": {
     "wifi_rssi": -61,
     "awake_ms": 14800,
-    "upload_failures": 0
+    "upload_failures": 0,
+    "boot": "sleep",
+    "dropped": 0
   }
 }

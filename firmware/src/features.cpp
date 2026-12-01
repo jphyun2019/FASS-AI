@@ -1,6 +1,7 @@
 #include "features.h"
 
 #include <algorithm>
+#include <cstdarg>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -101,27 +102,109 @@ void format_device_id(const uint8_t mac[6], char out[12]) {
 
 static float finite_or(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
 
+void rssi_histogram(const AddressTable& t, const int* edges, size_t n_edges, uint16_t* counts) {
+  uint16_t above = 0;
+  for (size_t i = 0; i < n_edges; i++) {
+    const uint16_t at_or_above = t.count_at_or_above(edges[i]);
+    counts[i] = at_or_above - above;
+    above = at_or_above;
+  }
+  counts[n_edges] = static_cast<uint16_t>(t.size()) - above;
+}
+
+const char* boot_name(Boot b) {
+  switch (b) {
+    case Boot::Sleep: return "sleep";
+    case Boot::Brownout: return "brownout";
+    case Boot::Crash: return "crash";
+    case Boot::Power: break;
+  }
+  return "power";
+}
+
+namespace {
+
+// Appends to a fixed buffer; remembers if anything did not fit.
+struct Writer {
+  char* out;
+  size_t len;
+  size_t used = 0;
+  bool ok = true;
+
+  void put(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
+    if (!ok) return;
+    va_list args;
+    va_start(args, fmt);
+    const int n = std::vsnprintf(out + used, len - used, fmt, args);
+    va_end(args);
+    if (n < 0 || static_cast<size_t>(n) >= len - used) {
+      ok = false;
+      return;
+    }
+    used += static_cast<size_t>(n);
+  }
+
+  template <typename T>
+  void put_array(const T* values, size_t n) {
+    put("[");
+    for (size_t i = 0; i < n; i++) put(i ? ",%ld" : "%ld", static_cast<long>(values[i]));
+    put("]");
+  }
+};
+
+}  // namespace
+
 size_t format_payload(const Reading& r, char* out, size_t len) {
-  const int n = std::snprintf(
-      out, len,
-      "{\"device_id\":\"%s\",\"fw\":\"%s\",\"seq\":%lu,\"age_s\":%lu,\"interval_s\":%lu,"
-      "\"ble\":{\"scan_ms\":%lu,\"total\":%u,\"strong\":%u,\"random_addr\":%u,"
-      "\"rssi_threshold\":%d,\"overflow\":%s},"
-      "\"sound\":{\"sample_ms\":%lu,\"avg_dbfs\":%.1f,\"background_dbfs\":%.1f,"
-      "\"peak_dbfs\":%.1f,\"std_db\":%.1f},"
-      "\"sys\":{\"wifi_rssi\":%d,\"awake_ms\":%lu,\"upload_failures\":%lu}}",
-      r.device_id, r.fw, static_cast<unsigned long>(r.seq), static_cast<unsigned long>(r.age_s),
-      static_cast<unsigned long>(r.interval_s), static_cast<unsigned long>(r.scan_ms),
-      static_cast<unsigned>(r.ble.total), static_cast<unsigned>(r.ble.strong),
-      static_cast<unsigned>(r.ble.random_addr), r.rssi_threshold,
-      r.ble.overflow ? "true" : "false", static_cast<unsigned long>(r.sample_ms),
-      static_cast<double>(finite_or(r.sound.avg_dbfs, kFloorDbfs)),
-      static_cast<double>(finite_or(r.sound.background_dbfs, kFloorDbfs)),
-      static_cast<double>(finite_or(r.sound.peak_dbfs, kFloorDbfs)),
-      static_cast<double>(finite_or(r.sound.std_db, 0.0f)), r.wifi_rssi,
-      static_cast<unsigned long>(r.awake_ms), static_cast<unsigned long>(r.upload_failures));
-  if (n < 0 || static_cast<size_t>(n) >= len) return 0;
-  return static_cast<size_t>(n);
+  if (len == 0) return 0;
+  Writer w{out, len};
+  w.put("{\"device_id\":\"%s\",\"fw\":\"%s\",\"seq\":%lu,\"age_s\":%lu,\"interval_s\":%lu,",
+        r.device_id, r.fw, static_cast<unsigned long>(r.seq), static_cast<unsigned long>(r.age_s),
+        static_cast<unsigned long>(r.interval_s));
+  w.put("\"ble\":{\"scan_ms\":%lu,\"total\":%u,\"strong\":%u,\"random_addr\":%u,"
+        "\"rssi_threshold\":%d,\"overflow\":%s,\"rssi_edges\":",
+        static_cast<unsigned long>(r.scan_ms), static_cast<unsigned>(r.ble.total),
+        static_cast<unsigned>(r.ble.strong), static_cast<unsigned>(r.ble.random_addr),
+        r.rssi_threshold, r.ble.overflow ? "true" : "false");
+  w.put_array(r.rssi_edges, r.rssi_edge_count);
+  w.put(",\"rssi_counts\":");
+  w.put_array(r.rssi_counts, r.rssi_edge_count + 1);
+  w.put("},\"sound\":{\"sample_ms\":%lu,\"avg_dbfs\":%.1f,\"background_dbfs\":%.1f,"
+        "\"peak_dbfs\":%.1f,\"std_db\":%.1f},",
+        static_cast<unsigned long>(r.sample_ms),
+        static_cast<double>(finite_or(r.sound.avg_dbfs, kFloorDbfs)),
+        static_cast<double>(finite_or(r.sound.background_dbfs, kFloorDbfs)),
+        static_cast<double>(finite_or(r.sound.peak_dbfs, kFloorDbfs)),
+        static_cast<double>(finite_or(r.sound.std_db, 0.0f)));
+  w.put("\"sys\":{\"wifi_rssi\":%d,\"awake_ms\":%lu,\"upload_failures\":%lu,"
+        "\"boot\":\"%s\",\"dropped\":%lu}}",
+        r.wifi_rssi, static_cast<unsigned long>(r.awake_ms),
+        static_cast<unsigned long>(r.upload_failures), boot_name(r.boot),
+        static_cast<unsigned long>(r.dropped));
+  if (!w.ok) {
+    out[0] = '\0';
+    return 0;
+  }
+  return w.used;
+}
+
+void RetryBuffer::push(const StoredReading& r) {
+  if (count == kRetrySlots) {
+    pop_oldest();
+    dropped++;
+  }
+  items[(head + count) % kRetrySlots] = r;
+  count++;
+}
+
+void RetryBuffer::pop_oldest() {
+  if (count == 0) return;
+  head = static_cast<uint8_t>((head + 1) % kRetrySlots);
+  count--;
+}
+
+uint32_t age_seconds(int64_t taken_us, int64_t now_us) {
+  if (now_us <= taken_us) return 0;
+  return static_cast<uint32_t>((now_us - taken_us + 500000) / 1000000);
 }
 
 }  // namespace features

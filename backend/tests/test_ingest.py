@@ -86,6 +86,7 @@ def test_outliers_are_stored_but_flagged(post_reading, call_api, sample):
     assert set(body["flags"]) == {
         "ble.total_negative", "ble.strong_above_table_size", "ble.strong_exceeds_total",
         "ble.random_addr_exceeds_total", "sound.peak_dbfs_above_0",
+        "ble.rssi_counts_sum_not_total", "ble.strong_disagrees_with_bins",
     }
     [reading] = stored(call_api)
     assert reading["valid"] is False and reading["ble"]["total"] == -1

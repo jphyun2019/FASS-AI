@@ -1,10 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fass-ai.invalid/schemas/payload/v1.json",
-  "title": "Campus occupancy device reading, schema version 1",
-  "description": "One upload from a module (design.md section 5). This schema checks presence and types only. Implausible values (negative counts, counts above the address table size, sound above 0 dBFS) are deliberately NOT rejected here: the ingest Lambda stores them with valid=false and a reason in flags (section 6.2). Server-added fields (ts, received_at, valid, flags) are not part of the device payload. New fields may be added; existing fields are not renamed or removed without bumping fw and this schema version. No field may contain a Bluetooth address or any value derived from one.",
+  "$id": "https://fass-ai.invalid/schemas/payload/v2.json",
+  "title": "Campus occupancy device reading, schema version 2",
+  "description": "One upload from a module (design.md section 5). This schema checks presence and types only. Implausible values (negative counts, counts above the address table size, sound above 0 dBFS, bins that do not add up to total, an unknown boot value) are deliberately NOT rejected here: the ingest Lambda stores them with valid=false and a reason in flags (section 6.2). Server-added fields (ts, received_at, valid, flags) are not part of the device payload. New fields may be added; existing fields are not renamed or removed without bumping fw and this schema version. No field may contain a Bluetooth address or any value derived from one.",
   "type": "object",
-  "required": ["device_id", "fw", "seq", "age_s", "interval_s", "ble", "sound", "sys"],
+  "required": [
+    "device_id",
+    "fw",
+    "seq",
+    "age_s",
+    "interval_s",
+    "ble",
+    "sound",
+    "sys"
+  ],
   "properties": {
     "device_id": {
       "type": "string",
@@ -30,34 +39,119 @@
     },
     "ble": {
       "type": "object",
-      "required": ["scan_ms", "total", "strong", "random_addr", "rssi_threshold", "overflow"],
+      "required": [
+        "scan_ms",
+        "total",
+        "strong",
+        "random_addr",
+        "rssi_threshold",
+        "overflow",
+        "rssi_edges",
+        "rssi_counts"
+      ],
       "properties": {
-        "scan_ms": { "type": "integer", "description": "BLE scan duration in milliseconds." },
-        "total": { "type": "integer", "description": "Unique advertising addresses seen during the scan." },
-        "strong": { "type": "integer", "description": "Addresses whose strongest RSSI was at or above rssi_threshold." },
-        "random_addr": { "type": "integer", "description": "Addresses of random type." },
-        "rssi_threshold": { "type": "integer", "description": "Threshold in dBm used for 'strong'." },
-        "overflow": { "type": "boolean", "description": "True if the on-device address table filled up." }
+        "scan_ms": {
+          "type": "integer",
+          "description": "BLE scan duration in milliseconds."
+        },
+        "total": {
+          "type": "integer",
+          "description": "Unique advertising addresses seen during the scan."
+        },
+        "strong": {
+          "type": "integer",
+          "description": "Addresses whose strongest RSSI was at or above rssi_threshold."
+        },
+        "random_addr": {
+          "type": "integer",
+          "description": "Addresses of random type."
+        },
+        "rssi_threshold": {
+          "type": "integer",
+          "description": "Threshold in dBm used for 'strong'."
+        },
+        "overflow": {
+          "type": "boolean",
+          "description": "True if the on-device address table filled up."
+        },
+        "rssi_edges": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Signal-strength bin edges in dBm, strongest first (firmware 0.2.0: -40 to -100 in 5 dB steps)."
+        },
+        "rssi_counts": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Unique addresses per signal-strength bin, one more entry than rssi_edges, strongest first: counts[0] is at or above edges[0], counts[i] is at or above edges[i] and below edges[i-1], and the last is below the last edge. Adds up to total."
+        }
       }
     },
     "sound": {
       "type": "object",
-      "required": ["sample_ms", "avg_dbfs", "background_dbfs", "peak_dbfs", "std_db"],
+      "required": [
+        "sample_ms",
+        "avg_dbfs",
+        "background_dbfs",
+        "peak_dbfs",
+        "std_db"
+      ],
       "properties": {
-        "sample_ms": { "type": "integer", "description": "Sound sampling duration in milliseconds." },
-        "avg_dbfs": { "type": "number", "description": "Energy average across frames, dBFS." },
-        "background_dbfs": { "type": "number", "description": "10th percentile frame level, dBFS." },
-        "peak_dbfs": { "type": "number", "description": "Loudest frame level, dBFS." },
-        "std_db": { "type": "number", "description": "Standard deviation of frame levels, dB." }
+        "sample_ms": {
+          "type": "integer",
+          "description": "Sound sampling duration in milliseconds."
+        },
+        "avg_dbfs": {
+          "type": "number",
+          "description": "Energy average across frames, dBFS."
+        },
+        "background_dbfs": {
+          "type": "number",
+          "description": "10th percentile frame level, dBFS."
+        },
+        "peak_dbfs": {
+          "type": "number",
+          "description": "Loudest frame level, dBFS."
+        },
+        "std_db": {
+          "type": "number",
+          "description": "Standard deviation of frame levels, dB."
+        }
       }
     },
     "sys": {
       "type": "object",
-      "required": ["wifi_rssi", "awake_ms", "upload_failures"],
+      "required": [
+        "wifi_rssi",
+        "awake_ms",
+        "upload_failures",
+        "boot",
+        "dropped"
+      ],
       "properties": {
-        "wifi_rssi": { "type": "integer", "description": "WiFi signal strength in dBm at upload." },
-        "awake_ms": { "type": "integer", "description": "Milliseconds awake this cycle." },
-        "upload_failures": { "type": "integer", "description": "Count of failed uploads." }
+        "wifi_rssi": {
+          "type": "integer",
+          "description": "WiFi signal strength in dBm at upload."
+        },
+        "awake_ms": {
+          "type": "integer",
+          "description": "Milliseconds awake this cycle."
+        },
+        "upload_failures": {
+          "type": "integer",
+          "description": "Count of failed uploads."
+        },
+        "boot": {
+          "type": "string",
+          "description": "Why the board started this wake: 'sleep' (timer wake from deep sleep), 'power' (power-up, reset button, or flash), 'brownout' (supply voltage dipped), or 'crash' (panic or watchdog)."
+        },
+        "dropped": {
+          "type": "integer",
+          "description": "Readings discarded since power-up because the retry buffer was full."
+        }
       }
     }
   }

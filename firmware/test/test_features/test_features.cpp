@@ -221,17 +221,23 @@ static void test_wipe_zeroes_every_slot() {
 
 // The sample payload from docs/sample_payload.json, compact.
 static const char kSampleJson[] =
-    "{\"device_id\":\"xiao-a1b2c3\",\"fw\":\"0.1.0\",\"seq\":1234,\"age_s\":0,\"interval_s\":300,"
+    "{\"device_id\":\"xiao-a1b2c3\",\"fw\":\"0.2.0\",\"seq\":1234,\"age_s\":0,\"interval_s\":300,"
     "\"ble\":{\"scan_ms\":10000,\"total\":42,\"strong\":11,\"random_addr\":35,"
-    "\"rssi_threshold\":-70,\"overflow\":false},"
+    "\"rssi_threshold\":-70,\"overflow\":false,"
+    "\"rssi_edges\":[-40,-45,-50,-55,-60,-65,-70,-75,-80,-85,-90,-95,-100],"
+    "\"rssi_counts\":[0,1,2,1,2,2,3,4,5,6,5,4,5,2]},"
     "\"sound\":{\"sample_ms\":10000,\"avg_dbfs\":-41.2,\"background_dbfs\":-47.5,"
     "\"peak_dbfs\":-22.1,\"std_db\":3.4},"
-    "\"sys\":{\"wifi_rssi\":-61,\"awake_ms\":14800,\"upload_failures\":0}}";
+    "\"sys\":{\"wifi_rssi\":-61,\"awake_ms\":14800,\"upload_failures\":0,"
+    "\"boot\":\"sleep\",\"dropped\":0}}";
+
+static const int kEdges[] = {-40, -45, -50, -55, -60, -65, -70, -75, -80, -85, -90, -95, -100};
+static const uint16_t kCounts[] = {0, 1, 2, 1, 2, 2, 3, 4, 5, 6, 5, 4, 5, 2};
 
 static features::Reading sample_reading() {
   features::Reading r{};
   r.device_id = "xiao-a1b2c3";
-  r.fw = "0.1.0";
+  r.fw = "0.2.0";
   r.seq = 1234;
   r.age_s = 0;
   r.interval_s = 300;
@@ -243,11 +249,16 @@ static features::Reading sample_reading() {
   r.wifi_rssi = -61;
   r.awake_ms = 14800;
   r.upload_failures = 0;
+  r.rssi_edges = kEdges;
+  r.rssi_edge_count = sizeof(kEdges) / sizeof(kEdges[0]);
+  r.rssi_counts = kCounts;
+  r.boot = features::Boot::Sleep;
+  r.dropped = 0;
   return r;
 }
 
 static void test_payload_matches_sample() {
-  char out[512];
+  char out[640];
   const size_t n = features::format_payload(sample_reading(), out, sizeof(out));
   TEST_ASSERT_EQUAL_STRING(kSampleJson, out);
   TEST_ASSERT_EQUAL_size_t(strlen(kSampleJson), n);
@@ -258,7 +269,7 @@ static void test_payload_overflow_and_rounding() {
   r.ble.overflow = true;
   r.sound.avg_dbfs = -41.26f;
   r.sound.std_db = 0.04f;
-  char out[512];
+  char out[640];
   TEST_ASSERT_TRUE(features::format_payload(r, out, sizeof(out)) > 0);
   TEST_ASSERT_NOT_NULL(strstr(out, "\"overflow\":true"));
   TEST_ASSERT_NOT_NULL(strstr(out, "\"avg_dbfs\":-41.3,"));
@@ -270,7 +281,7 @@ static void test_payload_non_finite_sound_stays_valid_json() {
   r.sound.avg_dbfs = NAN;
   r.sound.peak_dbfs = -INFINITY;
   r.sound.std_db = NAN;
-  char out[512];
+  char out[640];
   TEST_ASSERT_TRUE(features::format_payload(r, out, sizeof(out)) > 0);
   TEST_ASSERT_NOT_NULL(strstr(out, "\"avg_dbfs\":-120.0,"));
   TEST_ASSERT_NOT_NULL(strstr(out, "\"peak_dbfs\":-120.0,"));
@@ -288,6 +299,114 @@ static void test_payload_too_small_buffer_returns_zero() {
   char one_short[sizeof(kSampleJson) - 1];
   TEST_ASSERT_EQUAL_size_t(0, features::format_payload(sample_reading(), one_short,
                                                        sizeof(one_short)));
+}
+
+static void test_payload_boot_and_dropped() {
+  features::Reading r = sample_reading();
+  r.boot = features::Boot::Brownout;
+  r.dropped = 5;
+  char out[640];
+  TEST_ASSERT_TRUE(features::format_payload(r, out, sizeof(out)) > 0);
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"boot\":\"brownout\",\"dropped\":5}}"));
+}
+
+static void test_boot_names() {
+  TEST_ASSERT_EQUAL_STRING("power", features::boot_name(features::Boot::Power));
+  TEST_ASSERT_EQUAL_STRING("sleep", features::boot_name(features::Boot::Sleep));
+  TEST_ASSERT_EQUAL_STRING("brownout", features::boot_name(features::Boot::Brownout));
+  TEST_ASSERT_EQUAL_STRING("crash", features::boot_name(features::Boot::Crash));
+}
+
+static void test_histogram_bins_and_edges() {
+  BleSeen slots[8];
+  AddressTable t(slots, 8);
+  const uint8_t a[6] = {1}, b[6] = {2}, c[6] = {3}, d[6] = {4}, e[6] = {5};
+  t.add(a, true, -30);   // above the first edge
+  t.add(b, true, -40);   // exactly on the first edge: first bin
+  t.add(c, true, -41);   // just below: second bin
+  t.add(d, true, -100);  // on the last edge: last bin above it
+  t.add(e, true, -101);  // below the last edge
+  const int edges[] = {-40, -70, -100};
+  uint16_t counts[4];
+  features::rssi_histogram(t, edges, 3, counts);
+  TEST_ASSERT_EQUAL_UINT16(2, counts[0]);
+  TEST_ASSERT_EQUAL_UINT16(1, counts[1]);
+  TEST_ASSERT_EQUAL_UINT16(1, counts[2]);
+  TEST_ASSERT_EQUAL_UINT16(1, counts[3]);
+}
+
+static void test_histogram_sums_to_total_and_matches_strong() {
+  BleSeen slots[64];
+  AddressTable t(slots, 64);
+  for (uint8_t i = 0; i < 50; i++) {
+    const uint8_t addr[6] = {i, 9, 9, 9, 9, 9};
+    t.add(addr, i % 2, -35 - static_cast<int>(i) * 2);  // -35 down to -133
+  }
+  uint16_t counts[14];
+  features::rssi_histogram(t, kEdges, 13, counts);
+  unsigned sum = 0, at_or_above_70 = 0;
+  for (size_t i = 0; i < 14; i++) sum += counts[i];
+  for (size_t i = 0; i <= 6; i++) at_or_above_70 += counts[i];  // kEdges[6] is -70
+  TEST_ASSERT_EQUAL_UINT(50, sum);
+  TEST_ASSERT_EQUAL_UINT(t.counts(-70).strong, at_or_above_70);
+}
+
+static void test_histogram_of_empty_table() {
+  BleSeen slots[2];
+  AddressTable t(slots, 2);
+  uint16_t counts[14];
+  features::rssi_histogram(t, kEdges, 13, counts);
+  for (uint16_t c : counts) TEST_ASSERT_EQUAL_UINT16(0, c);
+}
+
+static features::StoredReading stored(uint32_t seq) {
+  features::StoredReading r{};
+  r.seq = seq;
+  return r;
+}
+
+static void test_retry_buffer_starts_empty_when_zeroed() {
+  static features::RetryBuffer b;  // static storage is zeroed, like RTC memory
+  TEST_ASSERT_TRUE(b.empty());
+  b.pop_oldest();  // harmless when empty
+  TEST_ASSERT_TRUE(b.empty());
+}
+
+static void test_retry_buffer_is_first_in_first_out() {
+  features::RetryBuffer b{};
+  b.push(stored(1));
+  b.push(stored(2));
+  b.push(stored(3));
+  TEST_ASSERT_EQUAL_UINT32(3, b.newest().seq);
+  TEST_ASSERT_EQUAL_UINT32(1, b.oldest().seq);
+  b.pop_oldest();
+  TEST_ASSERT_EQUAL_UINT32(2, b.oldest().seq);
+  b.push(stored(4));
+  b.pop_oldest();
+  b.pop_oldest();
+  TEST_ASSERT_EQUAL_UINT32(4, b.oldest().seq);
+  b.pop_oldest();
+  TEST_ASSERT_TRUE(b.empty());
+  TEST_ASSERT_EQUAL_UINT32(0, b.dropped);
+}
+
+static void test_retry_buffer_full_drops_oldest() {
+  features::RetryBuffer b{};
+  for (uint32_t seq = 1; seq <= features::kRetrySlots + 3; seq++) b.push(stored(seq));
+  TEST_ASSERT_EQUAL_UINT8(features::kRetrySlots, b.count);
+  TEST_ASSERT_EQUAL_UINT32(3, b.dropped);
+  for (uint32_t seq = 4; seq <= features::kRetrySlots + 3; seq++) {
+    TEST_ASSERT_EQUAL_UINT32(seq, b.oldest().seq);
+    b.pop_oldest();
+  }
+  TEST_ASSERT_TRUE(b.empty());
+}
+
+static void test_age_seconds_rounds_and_never_goes_negative() {
+  TEST_ASSERT_EQUAL_UINT32(0, features::age_seconds(5000000, 5000000));
+  TEST_ASSERT_EQUAL_UINT32(300, features::age_seconds(1000000, 301400000));
+  TEST_ASSERT_EQUAL_UINT32(301, features::age_seconds(1000000, 301600000));
+  TEST_ASSERT_EQUAL_UINT32(0, features::age_seconds(900000000, 2000000));  // clock reset
 }
 
 int main() {
@@ -316,5 +435,14 @@ int main() {
   RUN_TEST(test_payload_overflow_and_rounding);
   RUN_TEST(test_payload_non_finite_sound_stays_valid_json);
   RUN_TEST(test_payload_too_small_buffer_returns_zero);
+  RUN_TEST(test_payload_boot_and_dropped);
+  RUN_TEST(test_boot_names);
+  RUN_TEST(test_histogram_bins_and_edges);
+  RUN_TEST(test_histogram_sums_to_total_and_matches_strong);
+  RUN_TEST(test_histogram_of_empty_table);
+  RUN_TEST(test_retry_buffer_starts_empty_when_zeroed);
+  RUN_TEST(test_retry_buffer_is_first_in_first_out);
+  RUN_TEST(test_retry_buffer_full_drops_oldest);
+  RUN_TEST(test_age_seconds_rounds_and_never_goes_negative);
   return UNITY_END();
 }
