@@ -167,7 +167,7 @@ const state = {
   readings: {},       // device_id -> readings in the last BASELINE_H, oldest first
   week: {},           // device_id -> last 7 days, loaded when that range is picked
   selected: null,
-  hours: 24,
+  hours: 6,
   cutoff: DEFAULT_CUTOFF,
   loaded: false,
   detailOpen: false,
@@ -195,10 +195,6 @@ function el(tag, props = {}, children = []) {
 
 function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-function isDark() {
-  return matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
 async function getJson(path) {
@@ -237,28 +233,26 @@ function levelText(info) {
   return { level: info.busy.level, text: info.busy.label };
 }
 
+// Each spot keeps one color in every chart; the dot beside its name matches.
+function spotColor(index) {
+  return index < 4 ? `--series-${index + 1}` : "--far";
+}
+
 function renderCards() {
   const box = $("#cards");
   box.replaceChildren();
   if (!state.devices.length) {
-    box.append(el("p", { class: "fine pad", text: state.loaded ? "No sensors have reported yet. Readings appear here within two minutes of a sensor starting." : "Loading…" }));
+    box.append(el("p", { class: "fine pad", text: state.loaded ? "No sensors have reported yet." : "Loading…" }));
     return;
   }
-  for (const d of state.devices) {
+  state.devices.forEach((d, index) => {
     const info = spotInfo(d);
     const lvl = levelText(info);
     const meter = el("span", { class: "meter", "aria-hidden": "true" },
       [1, 2, 3, 4].map((i) => el("i", { class: i <= lvl.level ? `lvl-${lvl.level}` : "" })));
-    const meta = [];
-    if (info.live !== "live") {
-      meta.push(el("span", { class: `late ${info.live}`, text: `${info.live === "delayed" ? "Delayed" : "Offline"}, last heard ${ago(d.last_seen)}` }));
-    } else if (info.busy.learning) {
-      meta.push(`Learning this spot: ${fmt(info.busy.hours, 1)} of ${MIN_HISTORY_H} hours of data.`);
-    } else if (info.busy.rank != null) {
-      meta.push(`Busier than ${Math.round(info.busy.rank * 100)}% of the last ${historyText(info.busy.hours)}.`);
-    }
-    if (info.sound.label !== "Learning") meta.push(el("br"), `Noise: ${info.sound.label.toLowerCase()}.`);
     const spark = el("canvas", { class: "spark", "aria-hidden": "true" });
+    const late = info.live === "live" ? null
+      : el("span", { class: `late ${info.live}`, text: info.live === "delayed" ? "Delayed" : `Offline since ${ago(d.last_seen)}` });
 
     const row = el("button", {
       type: "button", class: "spot", "aria-pressed": String(state.detailOpen && d.device_id === state.selected),
@@ -267,15 +261,17 @@ function renderCards() {
     }, [
       el("span", { class: `spot-count lvl-${lvl.level}`, text: fmt(info.busy.current) }),
       el("span", { class: "spot-main" }, [
-        el("span", { class: "spot-name", text: placeName(d) }),
+        el("span", { class: "spot-name" }, [
+          el("span", { class: "who", style: `background: var(${spotColor(index)})` }), placeName(d),
+        ]),
         d.building ? el("span", { class: "spot-place", text: d.building }) : null,
-        el("span", { class: "spot-level" }, [lvl.text, meter]),
+        el("span", { class: "spot-level" }, [lvl.text, meter, late]),
       ]),
-      el("span", { class: "spot-foot" }, [el("span", { class: "spot-meta" }, meta), spark]),
+      spark,
     ]);
     box.append(row);
     drawSpark(spark, info.readings);
-  }
+  });
 }
 
 function historyText(hours) {
@@ -346,7 +342,7 @@ function pinIcon(d, lvl, count) {
 function mapPadding() {
   if (innerWidth <= 760) return { paddingTopLeft: [40, 70], paddingBottomRight: [40, 30] };
   const board = $(".board").getBoundingClientRect().right + 40;
-  const drawer = $("#detail").hidden ? 60 : innerWidth - $("#detail").getBoundingClientRect().left + 40;
+  const drawer = innerWidth - $("#detail").getBoundingClientRect().left + 40;
   return { paddingTopLeft: [board, 90], paddingBottomRight: [drawer, 50] };
 }
 
@@ -404,6 +400,27 @@ function timeTick(ms) {
   return date.toLocaleTimeString([], { hour: "numeric" });
 }
 
+// Hover mode for the All spots charts: the reading nearest the pointer from
+// every spot, since each board reads on its own schedule.
+function registerHoverMode() {
+  if (typeof Chart === "undefined" || Chart.Interaction.modes.eachNearestX) return;
+  Chart.Interaction.modes.eachNearestX = (chart, event) => {
+    const items = [];
+    chart.data.datasets.forEach((_, datasetIndex) => {
+      const meta = chart.getDatasetMeta(datasetIndex);
+      if (meta.hidden) return;
+      let best = null;
+      meta.data.forEach((point, index) => {
+        if (point.skip) return;
+        const dx = Math.abs(point.x - event.x);
+        if (dx <= 24 && (!best || dx < best.dx)) best = { dx, element: point, datasetIndex, index };
+      });
+      if (best) items.push({ element: best.element, datasetIndex, index: best.index });
+    });
+    return items;
+  };
+}
+
 // "#rrggbb" plus alpha -> rgba(), for area fills under a series line.
 function withAlpha(hex, alpha) {
   const n = parseInt(hex.replace("#", ""), 16);
@@ -412,7 +429,7 @@ function withAlpha(hex, alpha) {
 
 // Smoothed lines with filled areas. Series that overlap are drawn so the
 // first (smallest) one sits on top.
-function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.16 } = {}) {
+function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.16, mode = "index", legend = true } = {}) {
   const text = cssVar("--ink-2"), grid = cssVar("--grid");
   return new Chart($(canvasId), {
     type: "line",
@@ -421,6 +438,7 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
         const color = cssVar(s.color);
         return {
           label: s.label,
+          digits: s.digits || 0,
           data: [],
           order: i,  // lower draws on top: the closest band stays in front
           borderColor: color,
@@ -436,6 +454,7 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
           pointHoverBorderWidth: 2,
           pointHoverBorderColor: cssVar("--paper"),
           pointHoverBackgroundColor: color,
+          pointHitRadius: 6,
           spanGaps: false,
         };
       }),
@@ -443,7 +462,7 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
     options: {
       animation: false,
       maintainAspectRatio: false,
-      interaction: { mode: "index", intersect: false },
+      interaction: { mode, intersect: false },
       scales: {
         x: {
           type: "linear",
@@ -461,7 +480,7 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
         },
       },
       plugins: {
-        legend: series.length > 1
+        legend: legend && series.length > 1
           ? {
             position: "bottom", align: "start", reverse: false,
             labels: {
@@ -477,7 +496,7 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
           itemSort: (a, b) => a.datasetIndex - b.datasetIndex,
           callbacks: {
             title: (items) => new Date(items[0].parsed.x).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }),
-            label: (item) => `${item.dataset.label}: ${item.parsed.y == null ? "–" : fmt(item.parsed.y, series[item.datasetIndex].digits || 0)}`,
+            label: (item) => `${item.dataset.label}: ${item.parsed.y == null ? "–" : fmt(item.parsed.y, item.dataset.digits)}`,
           },
         },
       },
@@ -504,8 +523,8 @@ function binsChart() {
           labels: {
             color: text, usePointStyle: true, pointStyle: "rectRounded", boxWidth: 10,
             generateLabels: () => [
-              { text: `Counted as nearby (${state.cutoff} dBm or stronger)`, fillStyle: cssVar("--series-1"), strokeStyle: cssVar("--series-1"), pointStyle: "rectRounded", fontColor: text },
-              { text: "Farther away", fillStyle: cssVar("--far"), strokeStyle: cssVar("--far"), pointStyle: "rectRounded", fontColor: text },
+              { text: `Nearby (${state.cutoff} or stronger)`, fillStyle: cssVar("--series-1"), strokeStyle: cssVar("--series-1"), pointStyle: "rectRounded", fontColor: text },
+              { text: "Farther", fillStyle: cssVar("--far"), strokeStyle: cssVar("--far"), pointStyle: "rectRounded", fontColor: text },
             ],
           },
           onClick: () => {},
@@ -519,15 +538,15 @@ function binsChart() {
 // Devices within reach, nested: each band includes every closer band, so the
 // filled areas stack inside each other. Closest is darkest (light mode).
 const BANDS = [
-  { label: "Within about 1 m (-60 dBm or stronger)", color: "--band-1", value: (r) => nearbyAt(r, -60) },
-  { label: "Within about 3 m (-70)", color: "--band-2", value: (r) => nearbyAt(r, -70) },
-  { label: "Within about 10 m (-80)", color: "--band-3", value: (r) => nearbyAt(r, -80) },
-  { label: "Within about 30 m (-90)", color: "--band-4", value: (r) => nearbyAt(r, -90) },
-  { label: "Everything heard", color: "--band-5", value: (r) => (r.ble ? r.ble.total : null) },
+  { label: "1 m", color: "--band-1", value: (r) => nearbyAt(r, -60) },
+  { label: "3 m", color: "--band-2", value: (r) => nearbyAt(r, -70) },
+  { label: "10 m", color: "--band-3", value: (r) => nearbyAt(r, -80) },
+  { label: "30 m", color: "--band-4", value: (r) => nearbyAt(r, -90) },
+  { label: "All heard", color: "--band-5", value: (r) => (r.ble ? r.ble.total : null) },
 ];
 const SOUND = [
   { label: "Average", color: "--series-1", digits: 1, value: (r) => r.sound.avg_dbfs },
-  { label: "Background (quietest 10%)", color: "--series-2", digits: 1, value: (r) => r.sound.background_dbfs },
+  { label: "Background", color: "--series-2", digits: 1, value: (r) => r.sound.background_dbfs },
 ];
 
 function buildCharts() {
@@ -535,6 +554,67 @@ function buildCharts() {
   charts.bands = lineChart("#chart-bands", BANDS, { alpha: 0.22 });
   charts.sound = lineChart("#chart-sound", SOUND, { zero: false, fill: "start", alpha: 0.14 });
   charts.bins = binsChart();
+  // All spots: one dataset per spot, filled in by renderCompare.
+  // One shared legend (#cmp-legend) names the spots for all three.
+  charts.cmpNear = lineChart("#chart-cmp-near", [], { alpha: 0.10, mode: "eachNearestX", legend: false });
+  charts.cmpAvg = lineChart("#chart-cmp-avg", [], { zero: false, fill: false, mode: "eachNearestX", legend: false });
+  charts.cmpBg = lineChart("#chart-cmp-bg", [], { zero: false, fill: false, mode: "eachNearestX", legend: false });
+}
+
+// The spots wake on their own schedules; snapping times to the interval grid
+// lines their readings up so one hover shows every spot.
+function snapTs(ts, intervalS = 120) {
+  const step = intervalS * 1000;
+  return Math.round(ts / step) * step;
+}
+
+function compareDataset(d, index, value, { fill, alpha, digits = 0 }) {
+  const color = cssVar(spotColor(index));
+  return {
+    label: placeName(d),
+    digits,
+    order: index,
+    borderColor: color,
+    backgroundColor: withAlpha(color, alpha),
+    fill,
+    borderWidth: 2,
+    cubicInterpolationMode: "monotone",
+    tension: 0.35,
+    pointRadius: 0,
+    pointHoverRadius: 5,
+    pointHoverBorderWidth: 2,
+    pointHoverBorderColor: cssVar("--paper"),
+    pointHoverBackgroundColor: color,
+    pointHitRadius: 6,
+    spanGaps: false,
+    data: value,
+  };
+}
+
+function renderCompare() {
+  $("#cmp-legend").replaceChildren(...state.devices.map((d, i) =>
+    el("li", {}, [el("span", { class: "who", style: `background: var(${spotColor(i)})` }), placeName(d)])));
+  const from = Date.now() - state.hours * 3_600_000;
+  const specs = [
+    [charts.cmpNear, (r) => nearbyAt(r, state.cutoff), { fill: "origin", alpha: 0.10 }],
+    [charts.cmpAvg, (r) => r.sound && r.sound.avg_dbfs, { fill: false, alpha: 0, digits: 1 }],
+    [charts.cmpBg, (r) => r.sound && r.sound.background_dbfs, { fill: false, alpha: 0, digits: 1 }],
+  ];
+  for (const [chart, value, opts] of specs) {
+    chart.data.datasets = state.devices.map((d, index) => {
+      const source = state.hours > BASELINE_H ? state.week[d.device_id] || [] : state.readings[d.device_id] || [];
+      const interval = (d.latest && d.latest.interval_s) || 120;
+      const pts = validOf(source).filter((r) => r.ts >= from).map((r) => {
+        const y = value(r);
+        // -120 dBFS is a failed microphone, not silence.
+        return { x: snapTs(r.ts, interval), y: typeof y === "number" && y > MIC_FAILED_DBFS ? y : null };
+      });
+      return compareDataset(d, index, withBreaks(pts, 3 * interval * 1000), opts);
+    });
+    chart.options.scales.x.min = from;
+    chart.options.scales.x.max = Date.now();
+    chart.update();
+  }
 }
 
 function fillSeries(chart, series, readings, maxGapMs) {
@@ -550,11 +630,14 @@ function fillSeries(chart, series, readings, maxGapMs) {
 
 function renderDetail() {
   const d = state.devices.find((x) => x.device_id === state.selected);
-  if (!d || !state.detailOpen) {
-    $("#detail").hidden = true;
+  const spot = Boolean(d && state.detailOpen);
+  $("#view-spot").hidden = !spot;
+  $("#view-all").hidden = spot;
+  $("#back").hidden = !spot;
+  if (!spot) {
+    renderCompare();
     return;
   }
-  $("#detail").hidden = false;
   const info = spotInfo(d);
   $("#detail-title").textContent = placeName(d);
   $("#detail-sub").textContent = [d.building, `updated ${ago(d.last_seen)}`].filter(Boolean).join(", ");
@@ -769,7 +852,7 @@ async function refresh() {
     state.loaded = true;
     renderAll();
     status.className = "asof";
-    status.textContent = `As of ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}, refreshing every minute`;
+    status.textContent = `Devices nearby, updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
   } catch (error) {
     status.className = "asof error";
     status.textContent = `Could not load data: ${error.message}`;
@@ -777,7 +860,6 @@ async function refresh() {
 }
 
 async function selectSpot(deviceId) {
-  const wasOpen = state.detailOpen;
   state.selected = deviceId;
   state.detailOpen = true;
   history.replaceState(null, "", `#spot=${encodeURIComponent(deviceId)}`);
@@ -785,19 +867,18 @@ async function selectSpot(deviceId) {
   renderCards();
   renderDetail();
   renderMap();
-  if (!wasOpen) fitSpots();
-  const d = state.devices.find((x) => x.device_id === deviceId);
-  if (d && innerWidth <= 760) $("#detail").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (innerWidth <= 760) $("#detail").scrollIntoView({ behavior: "smooth", block: "start" });
   renderRaw();
   $("#edit-device").value = deviceId;
   fillEditForm();
 }
 
-function closeDetail() {
+function showAll() {
   state.detailOpen = false;
   history.replaceState(null, "", location.pathname + location.search);
+  renderCards();
   renderDetail();
-  fitSpots();
+  renderMap();
 }
 
 function readCutoff() {
@@ -809,9 +890,10 @@ function readCutoff() {
 
 function start() {
   readCutoff();
+  registerHoverMode();
   buildCharts();
   $("#refresh").addEventListener("click", refresh);
-  $("#close-detail").addEventListener("click", closeDetail);
+  $("#back").addEventListener("click", showAll);
   $("#open-team").addEventListener("click", () => {
     renderHealth();
     renderCutoffs();
@@ -820,7 +902,7 @@ function start() {
   $("#close-team").addEventListener("click", () => $("#team").close());
   $("#team").addEventListener("click", (event) => { if (event.target === $("#team")) $("#team").close(); });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && state.detailOpen && !$("#team").open) closeDetail();
+    if (event.key === "Escape" && state.detailOpen && !$("#team").open) showAll();
   });
   $("#edit").addEventListener("submit", saveLocation);
   $("#edit-device").addEventListener("change", fillEditForm);
@@ -835,25 +917,17 @@ function start() {
       for (const other of document.querySelectorAll(".segmented button")) {
         other.setAttribute("aria-pressed", String(other === button));
       }
-      if (state.hours > BASELINE_H && state.selected) {
+      if (state.hours > BASELINE_H) {
         $("#status").textContent = "Loading 7 days…";
-        await loadWeek(state.selected).catch(() => {});
-        $("#status").textContent = `As of ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}, refreshing every minute`;
+        const ids = state.detailOpen ? [state.selected] : state.devices.map((d) => d.device_id);
+        await Promise.all(ids.map((id) => loadWeek(id).catch(() => {})));
+        $("#status").textContent = `Devices nearby, updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
       }
       renderDetail();
     });
   }
-  // Colors come from CSS variables, so rebuild charts and tiles when the theme flips.
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    buildCharts();
-    if (map && tiles) {
-      map.removeLayer(tiles);
-      tiles = tileLayer().addTo(map);
-    }
-    renderAll();
-  });
   window.addEventListener("resize", () => renderCards());
-  if (!location.hash) $("#status").textContent = "Loading…";
+  $("#status").textContent = "Loading…";
   renderCards();
   refresh();
   setInterval(refresh, REFRESH_MS);

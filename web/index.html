@@ -35,45 +35,62 @@
         <li><span class="swatch lvl-2"></span>Moderate</li>
         <li><span class="swatch lvl-3"></span>Busy</li>
         <li><span class="swatch lvl-4"></span>Very busy</li>
-        <li><span class="swatch lvl-0"></span>Not enough data yet</li>
+        <li><span class="swatch lvl-0"></span>Learning</li>
       </ol>
-      <p class="fine">Each number is the Bluetooth devices (phones, laptops, watches) close to the sensor. Busyness
-        compares the last few minutes with that spot's own history. Sensors keep no audio and no device identities.</p>
     </footer>
   </aside>
 
-  <section id="detail" class="drawer" hidden aria-labelledby="detail-title">
-    <header class="drawer-head">
+  <section id="detail" class="drawer" aria-label="Charts">
+    <div class="drawer-bar">
+      <button id="back" type="button" class="back" hidden>
+        <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M12.5 4.5L7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        All spots
+      </button>
+      <div class="segmented" role="group" aria-label="Time range">
+        <button type="button" data-hours="6" aria-pressed="true">6 h</button>
+        <button type="button" data-hours="24" aria-pressed="false">24 h</button>
+        <button type="button" data-hours="168" aria-pressed="false">7 days</button>
+      </div>
+    </div>
+
+    <div id="view-all" class="view">
+      <div>
+        <h2>All spots</h2>
+        <ul id="cmp-legend" class="legend" aria-label="Spot colors"></ul>
+      </div>
+      <figure class="chart-block">
+        <figcaption>Devices nearby</figcaption>
+        <div class="chart tall"><canvas id="chart-cmp-near" role="img" aria-label="Devices nearby at every spot over time"></canvas></div>
+      </figure>
+      <figure class="chart-block">
+        <figcaption>Average sound (dBFS)</figcaption>
+        <div class="chart"><canvas id="chart-cmp-avg" role="img" aria-label="Average sound at every spot over time"></canvas></div>
+      </figure>
+      <figure class="chart-block">
+        <figcaption>Background sound (dBFS)</figcaption>
+        <div class="chart"><canvas id="chart-cmp-bg" role="img" aria-label="Background sound at every spot over time"></canvas></div>
+      </figure>
+    </div>
+
+    <div id="view-spot" class="view" hidden>
       <div>
         <h2 id="detail-title"></h2>
         <p id="detail-sub" class="sub"></p>
       </div>
-      <button id="close-detail" type="button" class="close" aria-label="Close details">
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      </button>
-    </header>
-
-    <dl id="detail-stats" class="stats"></dl>
-
-    <div class="segmented" role="group" aria-label="Time range">
-      <button type="button" data-hours="6" aria-pressed="false">6 hours</button>
-      <button type="button" data-hours="24" aria-pressed="true">24 hours</button>
-      <button type="button" data-hours="168" aria-pressed="false">7 days</button>
+      <dl id="detail-stats" class="stats"></dl>
+      <figure class="chart-block">
+        <figcaption>Devices by distance <span class="hint">rough, from signal strength</span></figcaption>
+        <div class="chart tall"><canvas id="chart-bands" role="img" aria-label="Bluetooth devices by distance over time"></canvas></div>
+      </figure>
+      <figure class="chart-block">
+        <figcaption>Sound (dBFS)</figcaption>
+        <div class="chart"><canvas id="chart-sound" role="img" aria-label="Sound level over time"></canvas></div>
+      </figure>
+      <figure class="chart-block">
+        <figcaption>Signal strength now (dBm)</figcaption>
+        <div class="chart tall"><canvas id="chart-bins" role="img" aria-label="Devices by signal strength"></canvas></div>
+      </figure>
     </div>
-
-    <figure class="chart-block">
-      <figcaption><strong>Bluetooth devices by distance</strong> Each band includes the closer ones. Distances are
-        rough: walls, bodies and pockets weaken signals.</figcaption>
-      <div class="chart tall"><canvas id="chart-bands" role="img" aria-label="Bluetooth devices by distance over time"></canvas></div>
-    </figure>
-    <figure class="chart-block">
-      <figcaption><strong>Sound level</strong> In dB below the microphone's maximum, so higher is louder</figcaption>
-      <div class="chart"><canvas id="chart-sound" role="img" aria-label="Sound level over time"></canvas></div>
-    </figure>
-    <figure class="chart-block">
-      <figcaption><strong>Signal strength now</strong> Stronger usually means closer to the sensor</figcaption>
-      <div class="chart tall"><canvas id="chart-bins" role="img" aria-label="Devices by signal strength"></canvas></div>
-    </figure>
   </section>
 
   <dialog id="team" class="team" aria-labelledby="team-title">
