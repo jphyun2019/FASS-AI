@@ -7,7 +7,7 @@
   <meta name="description" content="How busy four Duke study spaces are right now, from Bluetooth and sound sensors.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"
         integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
         crossorigin="anonymous">
@@ -17,13 +17,21 @@
   <div id="map" class="map" role="region" aria-label="Campus map with the study spots"></div>
 
   <div class="tools">
-    <button id="refresh" type="button" class="tool" aria-label="Refresh now" title="Refresh now">
+    <div class="segmented glass" role="group" aria-label="Map type">
+      <button type="button" data-map="map" aria-pressed="true">Map</button>
+      <button type="button" data-map="satellite" aria-pressed="false">Satellite</button>
+    </div>
+    <button id="theme" type="button" class="tool glass round" aria-label="Switch to dark mode" title="Switch to dark mode">
+      <svg class="sun" viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 1.8v2.1M10 16.1v2.1M1.8 10h2.1M16.1 10h2.1M4.2 4.2l1.5 1.5M14.3 14.3l1.5 1.5M4.2 15.8l1.5-1.5M14.3 5.7l1.5-1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      <svg class="moon" viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M16.5 12.2A6.8 6.8 0 0 1 7.8 3.5a6.8 6.8 0 1 0 8.7 8.7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="refresh" type="button" class="tool glass round" aria-label="Refresh now" title="Refresh now">
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 3.5v3.7h-3.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
-    <button id="open-team" type="button" class="tool">Team tools</button>
+    <button id="open-team" type="button" class="tool glass">Team tools</button>
   </div>
 
-  <aside class="board" aria-labelledby="title">
+  <aside class="board glass" aria-labelledby="title">
     <header class="board-head">
       <h1 id="title">Study Spots</h1>
       <p id="status" class="asof" role="status">Loading…</p>
@@ -40,13 +48,14 @@
     </footer>
   </aside>
 
-  <section id="detail" class="drawer" aria-label="Charts">
+  <section id="detail" class="drawer glass" aria-label="Charts">
     <div class="drawer-bar">
       <button id="back" type="button" class="back" hidden>
         <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M12.5 4.5L7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
         All spots
       </button>
-      <div class="segmented" role="group" aria-label="Time range">
+      <div class="segmented range" role="group" aria-label="Time range">
+        <button type="button" data-hours="2" aria-pressed="false">2 h</button>
         <button type="button" data-hours="6" aria-pressed="true">6 h</button>
         <button type="button" data-hours="24" aria-pressed="false">24 h</button>
         <button type="button" data-hours="168" aria-pressed="false">7 days</button>
@@ -93,7 +102,7 @@
     </div>
   </section>
 
-  <dialog id="team" class="team" aria-labelledby="team-title">
+  <dialog id="team" class="team glass" aria-labelledby="team-title">
     <header class="team-head">
       <h2 id="team-title">Team tools</h2>
       <button id="close-team" type="button" class="close" aria-label="Close team tools">

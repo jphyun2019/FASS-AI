@@ -211,6 +211,11 @@ function placeName(d) {
   return d.location || d.device_id;
 }
 
+// Short enough for a chart label: "Carpenter Reading Room" -> "Carpenter".
+function shortName(d) {
+  return placeName(d).replace(/\s+(reading\s+)?room$/i, "");
+}
+
 function validOf(readings) {
   return readings.filter((r) => r.valid);
 }
@@ -238,7 +243,15 @@ function spotColor(index) {
   return index < 4 ? `--series-${index + 1}` : "--far";
 }
 
+// The board's subtitle; says so when this browser uses a non-default cutoff.
+function subtitle() {
+  return state.cutoff === DEFAULT_CUTOFF
+    ? "Devices nearby right now"
+    : `Devices at ${state.cutoff} dBm or stronger (cutoff changed in Team tools)`;
+}
+
 function renderCards() {
+  if (state.loaded && !$("#status").classList.contains("error")) $("#status").textContent = subtitle();
   const box = $("#cards");
   box.replaceChildren();
   if (!state.devices.length) {
@@ -320,13 +333,49 @@ function drawSpark(canvas, readings) {
 
 // ---------- map ----------
 
+// Viewer settings kept in this browser: light or dark, and map or satellite.
+function readPref(key, fallback) {
+  try { return localStorage.getItem(key) || fallback; } catch (_) { return fallback; }
+}
+function savePref(key, value) {
+  try { localStorage.setItem(key, value); } catch (_) { /* storage blocked: still works for this visit */ }
+}
+function systemTheme() {
+  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 function tileLayer() {
-  // OpenStreetMap's standard tiles, toned down in CSS (.map-tiles) to suit the page.
+  if (document.documentElement.dataset.map === "satellite") {
+    return L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+      maxZoom: 20, maxNativeZoom: 19, className: "map-tiles",
+      attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics",
+    });
+  }
   return L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    className: "map-tiles",
+    maxZoom: 20, maxNativeZoom: 19, className: "map-tiles",
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   });
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const next = theme === "dark" ? "light" : "dark";
+  const button = document.querySelector("#theme");
+  if (button) {
+    button.setAttribute("aria-label", `Switch to ${next} mode`);
+    button.title = `Switch to ${next} mode`;
+  }
+}
+
+function applyMapType(type) {
+  document.documentElement.dataset.map = type;
+  for (const b of document.querySelectorAll(".tools button[data-map]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.map === type));
+  }
+  if (map && tiles) {
+    map.removeLayer(tiles);
+    tiles = tileLayer().addTo(map);
+  }
 }
 
 function pinIcon(d, lvl, count) {
@@ -359,6 +408,8 @@ function renderMap() {
     L.control.zoom({ position: "bottomright" }).addTo(map);
     tiles = tileLayer().addTo(map);
     map.setView([36.0018, -78.9393], 17);
+    // Clicking the map itself (not a pin) goes back to the All spots view.
+    map.on("click", () => { if (state.detailOpen) showAll(); });
   }
   let added = false;
   for (const d of state.devices) {
@@ -384,6 +435,12 @@ function renderMap() {
 // Tick marks on whole hours (or midnights for the 7 day view).
 function timeTicks(min, max) {
   const hours = (max - min) / 3_600_000;
+  if (hours <= 3) {
+    const step = 30 * 60_000;  // half hours (whole-hour time zones line up with the epoch)
+    const ticks = [];
+    for (let t = Math.ceil(min / step) * step; t <= max; t += step) ticks.push(t);
+    return ticks;
+  }
   const stepH = hours > 48 ? 24 : hours > 12 ? 4 : 1;
   const start = new Date(min);
   start.setMinutes(0, 0, 0);
@@ -397,7 +454,9 @@ function timeTicks(min, max) {
 function timeTick(ms) {
   const date = new Date(ms);
   if (state.hours > 48) return date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-  return date.toLocaleTimeString([], { hour: "numeric" });
+  return date.getMinutes()
+    ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleTimeString([], { hour: "numeric" });
 }
 
 // Hover mode for the All spots charts: the reading nearest the pointer from
@@ -421,6 +480,63 @@ function registerHoverMode() {
   };
 }
 
+// Names each line at its right end, so no hover is needed to tell series
+// apart. Labels that would overlap are spread apart, with a thin leader line
+// back to the end of their series.
+const LABEL_GUTTER = 92;
+const directLabels = {
+  id: "directLabels",
+  afterDatasetsDraw(chart, _args, opts) {
+    if (!opts || !opts.enabled) return;
+    const { ctx, chartArea } = chart;
+    const ends = [];
+    chart.data.datasets.forEach((ds, i) => {
+      const meta = chart.getDatasetMeta(i);
+      if (meta.hidden) return;
+      for (let j = meta.data.length - 1; j >= 0; j--) {
+        const point = meta.data[j], raw = ds.data[j];
+        if (raw && raw.y != null && !point.skip && Number.isFinite(point.y)) {
+          ends.push({ x: point.x, y: point.y, text: ds.shortLabel || ds.label, color: ds.borderColor });
+          break;
+        }
+      }
+    });
+    if (!ends.length) return;
+    ends.sort((a, b) => a.y - b.y);
+    const gap = 15, top = chartArea.top + 6, bottom = chartArea.bottom - 6;
+    const pos = ends.map((e) => Math.min(Math.max(e.y, top), bottom));
+    for (let i = 1; i < pos.length; i++) if (pos[i] - pos[i - 1] < gap) pos[i] = pos[i - 1] + gap;
+    const over = pos[pos.length - 1] - bottom;
+    if (over > 0) {
+      for (let i = 0; i < pos.length; i++) pos[i] -= over;
+      for (let i = pos.length - 2; i >= 0; i--) if (pos[i + 1] - pos[i] < gap) pos[i] = pos[i + 1] - gap;
+    }
+    const x = chartArea.right + 12;
+    ctx.save();
+    ctx.font = `500 11.5px ${getComputedStyle(document.body).fontFamily}`;
+    ctx.textBaseline = "middle";
+    ends.forEach((e, i) => {
+      if (Math.abs(pos[i] - e.y) > 1 || x - e.x > 14) {
+        ctx.strokeStyle = e.color;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(e.x + 3, e.y);
+        ctx.lineTo(x - 5, pos[i]);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = e.color;
+      ctx.beginPath();
+      ctx.arc(x, pos[i], 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = cssVar("--ink");
+      ctx.fillText(e.text, x + 8, pos[i]);
+    });
+    ctx.restore();
+  },
+};
+
 // "#rrggbb" plus alpha -> rgba(), for area fills under a series line.
 function withAlpha(hex, alpha) {
   const n = parseInt(hex.replace("#", ""), 16);
@@ -429,7 +545,7 @@ function withAlpha(hex, alpha) {
 
 // Smoothed lines with filled areas. Series that overlap are drawn so the
 // first (smallest) one sits on top.
-function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.16, mode = "index", legend = true } = {}) {
+function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.16, mode = "index", labels = true } = {}) {
   const text = cssVar("--ink-2"), grid = cssVar("--grid");
   return new Chart($(canvasId), {
     type: "line",
@@ -438,6 +554,7 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
         const color = cssVar(s.color);
         return {
           label: s.label,
+          shortLabel: s.short,
           digits: s.digits || 0,
           data: [],
           order: i,  // lower draws on top: the closest band stays in front
@@ -459,9 +576,11 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
         };
       }),
     },
+    plugins: [directLabels],
     options: {
       animation: false,
       maintainAspectRatio: false,
+      layout: { padding: { right: labels ? LABEL_GUTTER : 0 } },
       interaction: { mode, intersect: false },
       scales: {
         x: {
@@ -480,18 +599,8 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
         },
       },
       plugins: {
-        legend: legend && series.length > 1
-          ? {
-            position: "bottom", align: "start", reverse: false,
-            labels: {
-              color: text, usePointStyle: true, pointStyle: "rectRounded", boxWidth: 9, boxHeight: 9, padding: 10,
-              sort: (a, b) => a.datasetIndex - b.datasetIndex,
-              // Solid swatches in the line color, not the faint area fill.
-              generateLabels: (chart) => Chart.defaults.plugins.legend.labels.generateLabels(chart)
-                .map((item) => ({ ...item, fillStyle: item.strokeStyle, lineWidth: 0 })),
-            },
-          }
-          : { display: false },
+        legend: { display: false },
+        directLabels: { enabled: labels },
         tooltip: {
           itemSort: (a, b) => a.datasetIndex - b.datasetIndex,
           callbacks: {
@@ -556,9 +665,9 @@ function buildCharts() {
   charts.bins = binsChart();
   // All spots: one dataset per spot, filled in by renderCompare.
   // One shared legend (#cmp-legend) names the spots for all three.
-  charts.cmpNear = lineChart("#chart-cmp-near", [], { alpha: 0.10, mode: "eachNearestX", legend: false });
-  charts.cmpAvg = lineChart("#chart-cmp-avg", [], { zero: false, fill: false, mode: "eachNearestX", legend: false });
-  charts.cmpBg = lineChart("#chart-cmp-bg", [], { zero: false, fill: false, mode: "eachNearestX", legend: false });
+  charts.cmpNear = lineChart("#chart-cmp-near", [], { alpha: 0.10, mode: "eachNearestX" });
+  charts.cmpAvg = lineChart("#chart-cmp-avg", [], { zero: false, fill: false, mode: "eachNearestX" });
+  charts.cmpBg = lineChart("#chart-cmp-bg", [], { zero: false, fill: false, mode: "eachNearestX" });
 }
 
 // The spots wake on their own schedules; snapping times to the interval grid
@@ -572,6 +681,7 @@ function compareDataset(d, index, value, { fill, alpha, digits = 0 }) {
   const color = cssVar(spotColor(index));
   return {
     label: placeName(d),
+    shortLabel: shortName(d),
     digits,
     order: index,
     borderColor: color,
@@ -640,7 +750,7 @@ function renderDetail() {
   }
   const info = spotInfo(d);
   $("#detail-title").textContent = placeName(d);
-  $("#detail-sub").textContent = [d.building, `updated ${ago(d.last_seen)}`].filter(Boolean).join(", ");
+  $("#detail-sub").textContent = d.building || "";
   const latest = d.latest || {};
   const lvl = levelText(info);
   const stat = (label, value) => el("div", {}, [el("dt", { text: label }), el("dd", { text: value })]);
@@ -852,7 +962,7 @@ async function refresh() {
     state.loaded = true;
     renderAll();
     status.className = "asof";
-    status.textContent = `Devices nearby, updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+    status.textContent = subtitle();
   } catch (error) {
     status.className = "asof error";
     status.textContent = `Could not load data: ${error.message}`;
@@ -889,6 +999,8 @@ function readCutoff() {
 }
 
 function start() {
+  applyTheme(readPref("theme", systemTheme()));
+  applyMapType(readPref("map", "map"));
   readCutoff();
   registerHoverMode();
   buildCharts();
@@ -911,17 +1023,36 @@ function start() {
     try { localStorage.setItem("cutoff", String(state.cutoff)); } catch (_) { /* fine */ }
     renderAll();
   });
-  for (const button of document.querySelectorAll(".segmented button")) {
+  $("#theme").addEventListener("click", () => {
+    const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    savePref("theme", theme);
+    applyTheme(theme);
+    buildCharts();  // chart colors come from the theme's CSS variables
+    renderAll();
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (readPref("theme", null)) return;  // the viewer picked a theme; keep it
+    applyTheme(systemTheme());
+    buildCharts();
+    renderAll();
+  });
+  for (const button of document.querySelectorAll(".tools [data-map]")) {
+    button.addEventListener("click", () => {
+      savePref("map", button.dataset.map);
+      applyMapType(button.dataset.map);
+    });
+  }
+  for (const button of document.querySelectorAll(".range button")) {
     button.addEventListener("click", async () => {
       state.hours = Number(button.dataset.hours);
-      for (const other of document.querySelectorAll(".segmented button")) {
+      for (const other of document.querySelectorAll(".range button")) {
         other.setAttribute("aria-pressed", String(other === button));
       }
       if (state.hours > BASELINE_H) {
         $("#status").textContent = "Loading 7 days…";
         const ids = state.detailOpen ? [state.selected] : state.devices.map((d) => d.device_id);
         await Promise.all(ids.map((id) => loadWeek(id).catch(() => {})));
-        $("#status").textContent = `Devices nearby, updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+        $("#status").textContent = subtitle();
       }
       renderDetail();
     });
