@@ -48,7 +48,10 @@ Posts fake readings for five devices until stopped with Ctrl-C.
 ## Firmware
 
 Needs PlatformIO (`brew install platformio`). Board: Seeed XIAO ESP32S3
-Sense. All settings are in `firmware/include/config.h`.
+Sense. All settings are in `firmware/include/config.h`. The network and
+device API key go in `firmware/include/secrets.h`, which is git-ignored: copy
+`secrets.example.h` and fill in `API_URL` and `DEVICE_API_KEY` (the same key
+as in `.env`).
 
 ```sh
 cd firmware
@@ -57,8 +60,11 @@ pio run -e dev -t upload && pio device monitor
 pio run -e sleeptest -t upload          # battery check, see below
 ```
 
-The `dev` build prints the device ID and WiFi MAC (for DukeReg), then sound
-levels every 12 seconds. BLE, upload, and deep sleep come in steps 5 to 7.
+The `dev` build takes one reading a minute: a 10 second BLE scan and sound
+sample, then an upload over WiFi. It prints the counts, sound levels, the
+upload result, and a bar graph of Bluetooth signal strength. Deep sleep and
+the retry buffer come in step 7. To read a board's WiFi MAC (for DukeReg)
+without flashing it: `pio pkg exec -p tool-esptool -- esptool read-mac`.
 
 The `sleeptest` build checks that the battery module keeps the board powered
 through deep sleep. The board wakes every 60 seconds and blinks once. Each

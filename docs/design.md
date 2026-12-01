@@ -84,7 +84,7 @@ All durations and the interval are constants in `config.h`.
 - Output: `total` unique addresses, `strong` count at or above the RSSI threshold (default -70 dBm), `random_addr` count.
 - The -70 dBm threshold for "likely in the same room" is a starting guess. It needs tuning per room.
 
-Addresses are held in a fixed 500-entry table in RAM that is cleared before upload. If it fills, the payload sets `overflow: true`.
+Addresses are held in a fixed 1,000-entry table in RAM that is cleared before upload. If it fills, the payload sets `overflow: true`. The table started at 500 entries and was raised on Nov 19, 2026, after a busy indoor scan saw 465 unique addresses.
 
 ### 4.3 Sound
 
@@ -188,7 +188,7 @@ The `devices` row is updated on every upload, so the website's overview needs on
 
 - **Auth:** the `x-api-key` header must match the device key held in a Lambda environment variable. One shared key for all modules.
 - **Validation:** required fields present, types correct, per the schema. A failed payload gets a 400 and is not stored.
-- **Outlier flagging:** values outside plausible ranges (negative counts, counts above the 500-entry table size, sound above 0 dBFS) set `valid: false` with a reason in `flags`. The reading is still stored.
+- **Outlier flagging:** values outside plausible ranges (negative counts, counts above the 1,000-entry table size, sound above 0 dBFS) set `valid: false` with a reason in `flags`. The reading is still stored.
 - **Duplicates:** a repeated `device_id` + `seq` is ignored, so a retry after a lost response does not create a second row.
 
 Smoothing and per-location baseline normalization are not built yet. They will be added as a separate step that reads from `readings`, so nothing in phase 1 needs to change.
@@ -310,7 +310,7 @@ Nine steps, each ending in a check a person can run. Claude Code should stop aft
 | 3. Test website | Overview, charts, health strip, raw view, CSV, deployed to S3 | The simulator runs for 10 minutes and five fake devices appear with moving charts |
 | 4. Board bring-up, sound, battery check | PlatformIO project, device ID print, mic sampling, sound features over serial in `DEV_MODE`. A 20-line sleep test: blink, deep sleep 60 s, repeat, run from the battery module | Quiet room versus clapping changes `avg_dbfs` and `std_db` in the expected direction. The board keeps waking on battery for 30 minutes, or the module is confirmed to shut off and a fallback from section 4.6 is chosen |
 | 5. BLE scan | Passive scan, counts by RSSI and address type | Counts roughly match a phone scanner app (nRF Connect) in the same spot, and drop when you move to an empty room |
-| 6. Upload | WiFi connect, HTTPS POST, full payload, tested on a phone hotspot | A real reading from the board appears on the website |
+| 6. Upload | WiFi connect, HTTPS POST, full payload, tested on a phone hotspot. Run directly on DukeOpen instead (Dec 1, 2026), since the first board was already registered | A real reading from the board appears on the website |
 | 7. Sleep, retries, battery | Deep sleep cycle, RTC retry buffer, `seq`, production build | One board runs 24 hours on battery with no gaps longer than two intervals. Turning the hotspot off for 15 minutes loses no readings. Battery runtime is recorded |
 | 8. Campus network | Register MACs in DukeReg, switch to DukeOpen | The board uploads from at least two target rooms |
 | 9. Deploy five | Flash all boards, set locations through the website, place modules | All five report for 48 hours. Team reviews the charts and tunes the RSSI threshold |

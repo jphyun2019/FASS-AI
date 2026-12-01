@@ -13,7 +13,7 @@ from pathlib import Path
 
 SCHEMA = json.loads((Path(__file__).parent / "payload.schema.json").read_text())
 
-BLE_TABLE_SIZE = 500  # entries in the on-device address table (section 4.2)
+BLE_TABLE_SIZE = 1000  # entries in the on-device address table (section 4.2); must match firmware config.h
 
 _SUPPORTED_KEYWORDS = {"$schema", "$id", "title", "description", "type", "required", "properties", "minLength"}
 

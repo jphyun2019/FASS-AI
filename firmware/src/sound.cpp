@@ -10,6 +10,7 @@ namespace {
 I2SClass i2s;
 int16_t frame[SOUND_FRAME_SAMPLES];
 float levels[SOUND_MAX_FRAMES];
+int16_t raw_min = 0, raw_max = 0;
 
 // Fills buf completely or returns false on a read error or stall.
 bool read_samples(int16_t* buf, size_t count) {
@@ -52,7 +53,17 @@ bool sound_measure(uint32_t sample_ms, features::SoundSummary* out, size_t* fram
   i2s.end();
 
   if (!ok) return false;
+  raw_min = raw_max = frame[0];
+  for (size_t i = 1; i < SOUND_FRAME_SAMPLES; i++) {
+    if (frame[i] < raw_min) raw_min = frame[i];
+    if (frame[i] > raw_max) raw_max = frame[i];
+  }
   *out = features::summarize_levels(levels, done, SOUND_BACKGROUND_PERCENTILE);
   *frames_out = done;
   return true;
+}
+
+void sound_last_raw_range(int16_t* min_out, int16_t* max_out) {
+  *min_out = raw_min;
+  *max_out = raw_max;
 }

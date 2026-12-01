@@ -96,7 +96,7 @@ def test_wrong_types_are_rejected(validator, sample, path, bad_value):
     "path, odd_value",
     [
         (("ble", "total"), -1),        # negative count
-        (("ble", "total"), 9999),      # above the 500-entry table
+        (("ble", "total"), 9999),      # above the 1000-entry table
         (("sound", "peak_dbfs"), 3.0), # above 0 dBFS
         (("sound", "avg_dbfs"), -41),  # integer where a float is usual
     ],

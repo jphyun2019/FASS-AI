@@ -79,7 +79,7 @@ def test_base64_body_is_accepted(backend, sample):
 
 def test_outliers_are_stored_but_flagged(post_reading, call_api, sample):
     sample["ble"]["total"] = -1
-    sample["ble"]["strong"] = 900
+    sample["ble"]["strong"] = 1500
     sample["sound"]["peak_dbfs"] = 2.5
     status, body = post_reading(sample)
     assert status == 201 and body["valid"] is False

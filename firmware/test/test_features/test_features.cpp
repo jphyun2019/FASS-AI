@@ -2,6 +2,7 @@
 #include <unity.h>
 
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 #include "features.h"
@@ -122,6 +123,173 @@ static void test_device_id_uses_last_three_bytes() {
   TEST_ASSERT_EQUAL_STRING("xiao-a1b2c3", id);
 }
 
+// ---- AddressTable ----
+
+using features::AddressTable;
+using features::BleSeen;
+
+static const uint8_t A[6] = {1, 2, 3, 4, 5, 6};
+static const uint8_t B[6] = {6, 5, 4, 3, 2, 1};
+static const uint8_t C[6] = {9, 9, 9, 9, 9, 9};
+static const uint8_t D[6] = {7, 7, 7, 7, 7, 7};
+
+static void test_empty_table_counts_zero() {
+  BleSeen slots[4];
+  AddressTable t(slots, 4);
+  t.wipe();
+  auto c = t.counts(-70);
+  TEST_ASSERT_EQUAL_UINT16(0, c.total);
+  TEST_ASSERT_EQUAL_UINT16(0, c.strong);
+  TEST_ASSERT_EQUAL_UINT16(0, c.random_addr);
+  TEST_ASSERT_FALSE(c.overflow);
+}
+
+static void test_duplicates_count_once_with_strongest_rssi() {
+  BleSeen slots[4];
+  AddressTable t(slots, 4);
+  t.add(A, true, -80);
+  t.add(A, true, -60);
+  t.add(A, true, -75);
+  auto c = t.counts(-70);
+  TEST_ASSERT_EQUAL_UINT16(1, c.total);
+  TEST_ASSERT_EQUAL_UINT16(1, c.strong);
+  TEST_ASSERT_EQUAL_UINT16(0, t.count_at_or_above(-59));
+}
+
+static void test_random_flag_is_part_of_identity() {
+  BleSeen slots[4];
+  AddressTable t(slots, 4);
+  t.add(A, true, -50);
+  t.add(A, false, -50);
+  t.add(B, false, -50);
+  auto c = t.counts(-70);
+  TEST_ASSERT_EQUAL_UINT16(3, c.total);
+  TEST_ASSERT_EQUAL_UINT16(1, c.random_addr);
+}
+
+static void test_threshold_is_inclusive() {
+  BleSeen slots[4];
+  AddressTable t(slots, 4);
+  t.add(A, false, -70);
+  t.add(B, false, -71);
+  TEST_ASSERT_EQUAL_UINT16(1, t.counts(-70).strong);
+  TEST_ASSERT_EQUAL_UINT16(2, t.count_at_or_above(-71));
+  TEST_ASSERT_EQUAL_UINT16(0, t.count_at_or_above(-69));
+}
+
+static void test_full_table_sets_overflow_only_for_new_addresses() {
+  BleSeen slots[3];
+  AddressTable t(slots, 3);
+  t.add(A, false, -50);
+  t.add(B, false, -50);
+  t.add(C, false, -50);
+  t.add(A, false, -40);  // already present: not an overflow
+  TEST_ASSERT_FALSE(t.counts(-70).overflow);
+  t.add(D, false, -50);  // new and no room
+  auto c = t.counts(-70);
+  TEST_ASSERT_EQUAL_UINT16(3, c.total);
+  TEST_ASSERT_TRUE(c.overflow);
+  TEST_ASSERT_EQUAL_UINT16(1, t.count_at_or_above(-40));
+}
+
+static void test_unavailable_rssi_counts_as_weakest() {
+  BleSeen slots[4];
+  AddressTable t(slots, 4);
+  t.add(A, false, 127);  // BLE "RSSI not available"
+  auto c = t.counts(-70);
+  TEST_ASSERT_EQUAL_UINT16(1, c.total);
+  TEST_ASSERT_EQUAL_UINT16(0, c.strong);
+  t.add(A, false, -65);  // a real reading later replaces it
+  TEST_ASSERT_EQUAL_UINT16(1, t.counts(-70).strong);
+}
+
+static void test_wipe_zeroes_every_slot() {
+  BleSeen slots[3];
+  AddressTable t(slots, 3);
+  t.add(A, true, -50);
+  t.add(B, false, -60);
+  t.add(C, true, -70);
+  t.add(D, true, -70);
+  t.wipe();
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(slots);
+  for (size_t i = 0; i < sizeof(slots); i++) TEST_ASSERT_EQUAL_UINT8(0, bytes[i]);
+  auto c = t.counts(-70);
+  TEST_ASSERT_EQUAL_UINT16(0, c.total);
+  TEST_ASSERT_FALSE(c.overflow);
+  TEST_ASSERT_EQUAL_size_t(0, t.size());
+}
+
+// The sample payload from docs/sample_payload.json, compact.
+static const char kSampleJson[] =
+    "{\"device_id\":\"xiao-a1b2c3\",\"fw\":\"0.1.0\",\"seq\":1234,\"age_s\":0,\"interval_s\":300,"
+    "\"ble\":{\"scan_ms\":10000,\"total\":42,\"strong\":11,\"random_addr\":35,"
+    "\"rssi_threshold\":-70,\"overflow\":false},"
+    "\"sound\":{\"sample_ms\":10000,\"avg_dbfs\":-41.2,\"background_dbfs\":-47.5,"
+    "\"peak_dbfs\":-22.1,\"std_db\":3.4},"
+    "\"sys\":{\"wifi_rssi\":-61,\"awake_ms\":14800,\"upload_failures\":0}}";
+
+static features::Reading sample_reading() {
+  features::Reading r{};
+  r.device_id = "xiao-a1b2c3";
+  r.fw = "0.1.0";
+  r.seq = 1234;
+  r.age_s = 0;
+  r.interval_s = 300;
+  r.scan_ms = 10000;
+  r.ble = {42, 11, 35, false};
+  r.rssi_threshold = -70;
+  r.sample_ms = 10000;
+  r.sound = {-41.2f, -47.5f, -22.1f, 3.4f};
+  r.wifi_rssi = -61;
+  r.awake_ms = 14800;
+  r.upload_failures = 0;
+  return r;
+}
+
+static void test_payload_matches_sample() {
+  char out[512];
+  const size_t n = features::format_payload(sample_reading(), out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING(kSampleJson, out);
+  TEST_ASSERT_EQUAL_size_t(strlen(kSampleJson), n);
+}
+
+static void test_payload_overflow_and_rounding() {
+  features::Reading r = sample_reading();
+  r.ble.overflow = true;
+  r.sound.avg_dbfs = -41.26f;
+  r.sound.std_db = 0.04f;
+  char out[512];
+  TEST_ASSERT_TRUE(features::format_payload(r, out, sizeof(out)) > 0);
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"overflow\":true"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"avg_dbfs\":-41.3,"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"std_db\":0.0}"));
+}
+
+static void test_payload_non_finite_sound_stays_valid_json() {
+  features::Reading r = sample_reading();
+  r.sound.avg_dbfs = NAN;
+  r.sound.peak_dbfs = -INFINITY;
+  r.sound.std_db = NAN;
+  char out[512];
+  TEST_ASSERT_TRUE(features::format_payload(r, out, sizeof(out)) > 0);
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"avg_dbfs\":-120.0,"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"peak_dbfs\":-120.0,"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\"std_db\":0.0}"));
+  TEST_ASSERT_NULL(strstr(out, "nan"));
+  TEST_ASSERT_NULL(strstr(out, "inf"));
+}
+
+static void test_payload_too_small_buffer_returns_zero() {
+  char out[64];
+  TEST_ASSERT_EQUAL_size_t(0, features::format_payload(sample_reading(), out, sizeof(out)));
+  char exact[sizeof(kSampleJson)];  // room for the text and its terminator
+  TEST_ASSERT_EQUAL_size_t(strlen(kSampleJson),
+                           features::format_payload(sample_reading(), exact, sizeof(exact)));
+  char one_short[sizeof(kSampleJson) - 1];
+  TEST_ASSERT_EQUAL_size_t(0, features::format_payload(sample_reading(), one_short,
+                                                       sizeof(one_short)));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_silence_is_floor);
@@ -137,5 +305,16 @@ int main() {
   RUN_TEST(test_background_is_10th_percentile_nearest_rank);
   RUN_TEST(test_percentile_exact_ranks);
   RUN_TEST(test_device_id_uses_last_three_bytes);
+  RUN_TEST(test_empty_table_counts_zero);
+  RUN_TEST(test_duplicates_count_once_with_strongest_rssi);
+  RUN_TEST(test_random_flag_is_part_of_identity);
+  RUN_TEST(test_threshold_is_inclusive);
+  RUN_TEST(test_full_table_sets_overflow_only_for_new_addresses);
+  RUN_TEST(test_unavailable_rssi_counts_as_weakest);
+  RUN_TEST(test_wipe_zeroes_every_slot);
+  RUN_TEST(test_payload_matches_sample);
+  RUN_TEST(test_payload_overflow_and_rounding);
+  RUN_TEST(test_payload_non_finite_sound_stays_valid_json);
+  RUN_TEST(test_payload_too_small_buffer_returns_zero);
   return UNITY_END();
 }

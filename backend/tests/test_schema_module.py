@@ -60,11 +60,11 @@ def test_validator_refuses_schema_keywords_it_does_not_implement(sample, monkeyp
 
 def test_flag_outliers(sample):
     assert schema.flag_outliers(sample) == []
-    sample["ble"]["total"] = 500
-    sample["ble"]["strong"] = 500
+    sample["ble"]["total"] = 1000
+    sample["ble"]["strong"] = 1000
     sample["sound"]["peak_dbfs"] = 0
     assert schema.flag_outliers(sample) == []  # boundaries are plausible
-    sample["ble"]["total"] = 501
+    sample["ble"]["total"] = 1001
     sample["sound"]["std_db"] = -0.1
     sample["age_s"] = -5
     sample["interval_s"] = 0
