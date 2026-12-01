@@ -26,7 +26,7 @@ The main design choices were settled on Nov 13, 2026. The battery module is now 
 | Device counting | BLE advertisements only. No WiFi sniffing and no MAC tracking |
 | Backend | Serverless: API Gateway, Lambda, DynamoDB |
 | Power | Battery only, deep sleep between readings |
-| Reading interval | Every 5 minutes |
+| Reading interval | Every 2 minutes (changed from 5 on Dec 1, 2026, for finer time resolution) |
 | AWS account | Jonny's personal account |
 | Battery | 1,200 mAh USB-C rechargeable LiPo module with 3.3 V and 5 V outputs |
 
@@ -63,7 +63,7 @@ Design choices that follow from this:
 
 ## 4. Firmware design
 
-Each module runs one short cycle every 5 minutes (configurable) and sleeps the rest of the time. A cycle takes about 15 seconds.
+Each module runs one short cycle every 2 minutes (configurable) and sleeps the rest of the time. A cycle takes about 12 seconds.
 
 **Toolchain.** PlatformIO with the Arduino-ESP32 core, board `seeed_xiao_esp32s3`, and NimBLE-Arduino for BLE scanning. PlatformIO runs from the command line, so Claude Code can build and flash with `pio run -t upload`.
 
@@ -110,6 +110,8 @@ Addresses are held in a fixed 1,000-entry table in RAM that is cleared before up
 ### 4.6 Battery
 
 The batteries are 1,200 mAh USB-C LiPo modules with regulated 3.3 V and 5 V outputs. At about 15 seconds awake per 5 minute cycle and roughly 100 mA while awake, a module should last about 6 days on paper, assuming a 15% conversion loss. None of this is measured yet.
+
+Measured on Dec 1, 2026: a wake takes 11.4 to 12.4 s (about 22 s when WiFi fails to join), and one board ran 22 one-minute cycles on battery with no gaps. At the 2 minute interval the board is awake about 10% of the time, which puts the estimate at roughly 3 to 4 days per charge (7 to 10 days at 5 minutes). A full drain test has not been run.
 
 Two properties of this kind of module can break that estimate:
 
@@ -318,8 +320,8 @@ Nine steps, each ending in a check a person can run. Claude Code should stop aft
 | 4. Board bring-up, sound, battery check | PlatformIO project, device ID print, mic sampling, sound features over serial in `DEV_MODE`. A 20-line sleep test: blink, deep sleep 60 s, repeat, run from the battery module | Quiet room versus clapping changes `avg_dbfs` and `std_db` in the expected direction. The board keeps waking on battery for 30 minutes, or the module is confirmed to shut off and a fallback from section 4.6 is chosen |
 | 5. BLE scan | Passive scan, counts by RSSI and address type | Counts roughly match a phone scanner app (nRF Connect) in the same spot, and drop when you move to an empty room |
 | 6. Upload | WiFi connect, HTTPS POST, full payload, tested on a phone hotspot. Run directly on DukeOpen instead (Dec 1, 2026), since the first board was already registered | A real reading from the board appears on the website |
-| 7. Sleep, retries, battery | Deep sleep cycle, RTC retry buffer, `seq`, production build | One board runs 24 hours on battery with no gaps longer than two intervals. Turning the hotspot off for 15 minutes loses no readings. Battery runtime is recorded |
-| 8. Campus network | Register MACs in DukeReg, switch to DukeOpen | The board uploads from at least two target rooms |
+| 7. Sleep, retries, battery | Deep sleep cycle, RTC retry buffer, `seq`, production build | One board runs 24 hours on battery with no gaps longer than two intervals. Turning the hotspot off for 15 minutes loses no readings. Battery runtime is recorded. Shortened on Dec 1, 2026: 22 minutes on battery with no gaps, a forced-failure build plus a real WiFi dropout for the retry buffer, and runtime estimated from awake time |
+| 8. Campus network | Register MACs in DukeReg, switch to DukeOpen | The board uploads from at least two target rooms. Skipped on Dec 1, 2026: boards already upload over DukeOpen, but WiFi in the target rooms is untested (one test spot read -89 dBm, where joins start failing) |
 | 9. Deploy five | Flash all boards, set locations through the website, place modules | All five report for 48 hours. Team reviews the charts and tunes the RSSI threshold |
 
 Steps 2 to 3 and steps 4 to 5 do not depend on each other, so two people can run them in parallel. Step 8 has the most outside risk (network coverage and registration), so start the DukeReg registration during step 4.
@@ -343,7 +345,7 @@ These are the points where this doc is guessing. None blocks steps 1 to 3.
 - Whether DukeOpen works from an ESP32 in each room and allows HTTPS to AWS.
 - The right RSSI threshold for "in this room". The default of -70 dBm is a guess and will differ between a large reading room and a small lounge.
 - Whether radio activity during the BLE scan raises the microphone's noise floor. If it does, sound sampling moves to its own 5 second phase before the radio starts.
-- Whether a 10 second sound sample every 5 minutes is representative. A short burst of noise can dominate one sample.
+- Whether a 10 second sound sample every 2 minutes is representative. A short burst of noise can dominate one sample.
 
 **Known gaps in the design**
 

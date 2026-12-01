@@ -33,10 +33,9 @@ def handler(event, context):
     flags = schema.flag_outliers(payload)
     received_at = http.now_ms()
     ts = received_at - max(payload["age_s"], 0) * 1000
-    device_id, seq = payload["device_id"], payload["seq"]
 
     try:
-        existing = store.find_duplicate(device_id, seq, ts)
+        existing = store.find_duplicate(payload, ts)
         if existing is not None:
             return http.response(200, {"ts": existing, "duplicate": True})
         reading = {**payload, "ts": ts, "received_at": received_at, "valid": not flags, "flags": flags}

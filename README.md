@@ -63,7 +63,7 @@ pio run -e sleeptest -t upload          # battery check, see below
 ```
 
 The `prod` build takes one reading per wake: a 10 second BLE scan and sound
-sample, then an upload over WiFi, then deep sleep for the rest of the 5
+sample, then an upload over WiFi, then deep sleep for the rest of the 2
 minutes. It prints nothing. Readings that fail to upload wait in RTC memory
 (up to 8) and go out on the next successful wake with their `age_s`.
 
@@ -83,6 +83,10 @@ power-up or reset starts a new run. After 30 minutes on battery, connect USB
 and open `pio device monitor`. For 15 seconds after power-up it prints the
 wake count of the last five runs, newest first. The battery run is the first
 of the earlier runs. Pressing RESET adds a run but keeps the earlier counts.
+
+To flash a module, put it in download mode (plug it into this computer, hold
+B, tap R, release B), run `./scripts/flash.sh`, then press R to start it. The
+script prints the device ID and the WiFi MAC to register on DukeReg.
 
 A board in deep sleep will not accept a flash. Hold BOOT while plugging it
 in, or hold BOOT, press and release RESET, then release BOOT.

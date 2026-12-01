@@ -147,6 +147,19 @@ def test_seq_reuse_after_reset_is_a_new_reading(backend, post_reading, call_api,
     assert len(stored(call_api)) == 2
 
 
+def test_seq_reuse_soon_after_reset_is_a_new_reading(backend, post_reading, call_api, sample):
+    """A board unplugged right after a reading restarts at the same seq inside
+    the duplicate window. Its measurements differ, so it is kept."""
+    assert post_reading(sample)[0] == 201
+    backend.advance(40)
+    restarted = {**sample, "ble": {**sample["ble"], "total": 43, "random_addr": 36},
+                 "sys": {**sample["sys"], "boot": "power"}}
+    restarted["ble"]["rssi_counts"] = sample["ble"]["rssi_counts"][:-1] + [3]
+    status, body = post_reading(restarted)
+    assert status == 201 and body["valid"] is True
+    assert len(stored(call_api)) == 2
+
+
 def test_same_seq_on_another_device_is_not_a_duplicate(post_reading, call_api, sample):
     assert post_reading(sample)[0] == 201
     assert post_reading({**sample, "device_id": "xiao-ffffff"})[0] == 201

@@ -8,9 +8,10 @@ from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 
 # A retry of a reading the server already stored arrives with the same seq and
-# an age_s that puts its ts within a few seconds of the original. A seq that
-# restarted after a power loss or reflash lands far outside this window, so it
-# is kept as a new reading.
+# an age_s that puts its ts within a few seconds of the original, and carries
+# the same ble and sound values. A seq that restarted after a power loss or
+# reflash usually lands outside this window; if it lands inside, its
+# measurements differ, so it is still kept as a new reading.
 DUPLICATE_WINDOW_MS = 120_000
 
 _resource = None
@@ -41,17 +42,21 @@ def from_dynamo(obj):
     return obj
 
 
-def find_duplicate(device_id, seq, ts):
-    """Return the ts of an already stored reading with this seq near ts, else None."""
+def find_duplicate(payload, ts):
+    """Return the ts of an already stored copy of this reading, else None: same
+    device and seq, ts within the window, and identical ble and sound values."""
     readings, _ = _tables()
     result = readings.query(
-        KeyConditionExpression=Key("device_id").eq(device_id)
+        KeyConditionExpression=Key("device_id").eq(payload["device_id"])
         & Key("ts").between(ts - DUPLICATE_WINDOW_MS, ts + DUPLICATE_WINDOW_MS),
-        FilterExpression=Attr("seq").eq(seq),
+        FilterExpression=Attr("seq").eq(payload["seq"]),
         ConsistentRead=True,
     )
-    items = result.get("Items", [])
-    return int(items[0]["ts"]) if items else None
+    for item in result.get("Items", []):
+        stored = from_dynamo(item)
+        if stored.get("ble") == payload["ble"] and stored.get("sound") == payload["sound"]:
+            return int(item["ts"])
+    return None
 
 
 def put_reading(reading):
