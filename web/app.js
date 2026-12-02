@@ -502,16 +502,46 @@ function mapPadding() {
   return { paddingTopLeft: [board, 90], paddingBottomRight: [drawer, 50] };
 }
 
-function fitSpots() {
+// The "home" view: every spot in frame, clear of the panels. `animate` flies
+// there smoothly. The first time, it also fences the map in: panning stops a
+// little past campus and zooming out stops a little past this view.
+let fenced = false;
+function fitSpots(animate = false) {
   const placed = state.devices.filter((d) => typeof d.lat === "number" && typeof d.lon === "number");
   if (!map || !placed.length) return;
-  map.fitBounds(placed.map((d) => [d.lat, d.lon]), { ...mapPadding(), maxZoom: 18 });
+  const bounds = L.latLngBounds(placed.map((d) => [d.lat, d.lon]));
+  const options = { ...mapPadding(), maxZoom: 18 };
+  if (animate) {
+    map.flyToBounds(bounds, { ...options, duration: 0.9, easeLinearity: 0.2 });
+    return;
+  }
+  map.fitBounds(bounds, { ...options, animate: fenced });  // the first fit is instant, so its zoom is final
+  if (!fenced) {
+    fenced = true;
+    map.setMaxBounds(bounds.pad(1.6));
+    map.setMinZoom(Math.max(0, map.getZoom() - 1.5));
+  }
 }
 
 function renderMap() {
   if (typeof L === "undefined") return;
   if (!map) {
-    map = L.map("map", { zoomControl: false, attributionControl: true });
+    map = L.map("map", {
+      zoomControl: false,
+      attributionControl: true,
+      // Smooth, fractional zoom from wheels and trackpads.
+      zoomSnap: 0.1,
+      zoomDelta: 0.5,
+      wheelPxPerZoomLevel: 140,
+      wheelDebounceTime: 20,
+      // Drags keep gliding after release, then ease to a stop.
+      inertia: true,
+      inertiaDeceleration: 1600,
+      inertiaMaxSpeed: 2400,
+      easeLinearity: 0.15,
+      // Firm edge at the fence set by fitSpots.
+      maxBoundsViscosity: 0.9,
+    });
     L.control.zoom({ position: "bottomright" }).addTo(map);
     setBaseLayer();
     map.setView([36.0018, -78.9393], 17);
@@ -1092,6 +1122,7 @@ async function refresh() {
 async function selectSpot(deviceId) {
   state.selected = deviceId;
   state.detailOpen = true;
+  fitSpots(true);  // any spot brings the map back to the view of all spots
   history.replaceState(null, "", `#spot=${encodeURIComponent(deviceId)}`);
   if (state.hours > BASELINE_H) await loadWeek(deviceId).catch(() => {});
   renderCards();
