@@ -426,6 +426,9 @@ async function vectorStyle(theme) {
           layer.paint = { ...layer.paint, "fill-color": /wood/.test(layer.id) ? "#1d3324" : "#1a2e22", "fill-opacity": 1 };
         }
       }
+      // Its buildings are drawn nearly the color of the ground; lift them.
+      const building = style.layers.find((layer) => layer.id === "building");
+      if (building) building.paint = { ...building.paint, "fill-color": "#22262e", "fill-outline-color": "#353b47" };
       // The dark style has no lawn layer, and most campus green is lawn.
       const lawn = {
         id: "campus-lawn", type: "fill", source: "openmaptiles", "source-layer": "landcover",
@@ -532,6 +535,57 @@ function fitSpots(animate = false) {
   });
 }
 
+// Wheel and trackpad zoom with momentum: each wheel event adds zoom speed,
+// which carries on after the gesture and eases to a stop, centered on the
+// pointer. (MapLibre's own wheel zoom stops dead when the wheel does.)
+function smoothWheelZoom(target) {
+  let velocity = 0, around = null, frame = null;
+  const step = () => {
+    if (Math.abs(velocity) < 0.0015) { velocity = 0; frame = null; return; }
+    map.easeTo({ zoom: map.getZoom() + velocity, around, duration: 0 });
+    velocity *= 0.86;  // friction per frame
+    frame = requestAnimationFrame(step);
+  };
+  target.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    const pixels = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
+    // Pinch on a trackpad arrives as a wheel event with ctrlKey; it moves less.
+    const rate = event.ctrlKey ? 1 / 90 : 1 / 450;
+    velocity = Math.max(-0.35, Math.min(0.35, velocity - pixels * rate * 0.18));
+    const box = target.getBoundingClientRect();
+    around = map.unproject([event.clientX - box.left, event.clientY - box.top]);
+    if (!frame) frame = requestAnimationFrame(step);
+  }, { passive: false });
+}
+
+// Your location as a pulsing blue dot. It stays in this browser: nothing is
+// sent to the server. The browser asks permission the first time.
+let meMarker = null, meWatch = null, mePosition = null;
+function startLocation(center = false) {
+  const button = $("#locate");
+  if (!("geolocation" in navigator)) { button.classList.add("unavailable"); return; }
+  const show = (pos) => {
+    mePosition = [pos.coords.longitude, pos.coords.latitude];
+    if (!meMarker) meMarker = new maplibregl.Marker({ element: el("div", { class: "me", "aria-label": "You are here" }) });
+    meMarker.setLngLat(mePosition).addTo(map);
+    button.setAttribute("aria-pressed", "true");
+    button.classList.remove("unavailable");
+    if (center) { center = false; map.easeTo({ center: mePosition, zoom: Math.max(map.getZoom(), 17), duration: 1100 }); }
+  };
+  const fail = () => {
+    button.setAttribute("aria-pressed", "false");
+    button.classList.add("unavailable");
+    button.title = "Location is off. Allow it in the browser to see yourself on the map.";
+  };
+  if (meWatch === null) {
+    meWatch = navigator.geolocation.watchPosition(show, fail, { enableHighAccuracy: true, maximumAge: 15000 });
+  } else if (center && mePosition) {
+    map.easeTo({ center: mePosition, zoom: Math.max(map.getZoom(), 17), duration: 1100 });
+  } else if (center) {
+    navigator.geolocation.getCurrentPosition(show, fail, { enableHighAccuracy: true });
+  }
+}
+
 function renderMap() {
   if (typeof maplibregl === "undefined") return;
   if (!map) {
@@ -547,6 +601,9 @@ function renderMap() {
       fadeDuration: 150,
     });
     map.touchZoomRotate.disableRotation();
+    map.scrollZoom.disable();
+    smoothWheelZoom(map.getCanvasContainer());
+    startLocation();  // asks for location when the page is used
     // Drags glide after release and ease to a stop.
     map.dragPan.enable({ linearity: 0.25, deceleration: 1800, maxSpeed: 1800, easing: (t) => 1 - Math.pow(1 - t, 3) });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
@@ -1194,8 +1251,8 @@ function start() {
   readCutoff();
   registerHoverMode();
   buildCharts();
-  $("#refresh").addEventListener("click", refresh);
   $("#back").addEventListener("click", showAll);
+  $("#locate").addEventListener("click", () => startLocation(true));
   $("#fullscreen").addEventListener("click", toggleFullscreen);
   document.addEventListener("fullscreenchange", syncFullscreen);
   if (!document.documentElement.requestFullscreen) $("#fullscreen").hidden = true;  // e.g. iPhone Safari
