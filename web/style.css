@@ -129,16 +129,6 @@ button, .button, select, input { font: inherit; color: inherit; }
   box-shadow: inset 0 1px 0 var(--glass-shine), inset 0 -1px 0 var(--glass-shade), 0 6px 16px rgba(0, 0, 0, 0.22);
 }
 
-/* name tags in each spot's chart color: white ink, near-black on yellow */
-.pin-name[class*="tag-"] { --tag: var(--fill-2); color: #ffffff; text-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--tag) 82%, white 18%), color-mix(in srgb, var(--tag) 92%, black 8%));
-  border-color: color-mix(in srgb, var(--tag) 60%, white 40%); }
-.pin-name.tag-0 { color: var(--ink); text-shadow: none; }
-.pin-name.tag-1 { --tag: var(--series-1); }
-.pin-name.tag-2 { --tag: var(--series-2); }
-.pin-name.tag-3 { --tag: var(--series-3); }
-.pin-name.tag-4 { --tag: var(--series-4); color: #0b0b0b; text-shadow: none; }
-
 .lvl-0 { background: var(--lvl-0); color: var(--ink-on-0); }
 .lvl-1 { background: var(--lvl-1); color: var(--ink-on-1); }
 .lvl-2 { background: var(--lvl-2); color: var(--ink-on-2); }
@@ -288,3 +278,41 @@ pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); bor
   .board { overflow: visible; }
   .team-columns { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------- motion ----------
+   Springy, glass-like motion: a sliding pill in switches, a small squish on
+   press, a lift on hover, and a soft entrance when the right panel changes.
+   The reduced-motion rule near the top turns all of it off. */
+:root { --spring: cubic-bezier(0.34, 1.56, 0.64, 1); --ease: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+.segmented { position: relative; }
+.segmented .thumb {
+  position: absolute; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 999px; z-index: 0;
+  background: var(--thumb); box-shadow: inset 0 1px 0 var(--glass-shine), 0 2px 8px rgba(0, 0, 0, 0.14);
+  transition: transform 0.5s var(--spring), width 0.5s var(--spring), opacity 0.2s;
+  opacity: 0;
+}
+.segmented.has-thumb .thumb { opacity: 1; }
+.segmented button { position: relative; z-index: 1; transition: color 0.25s, transform 0.3s var(--spring); }
+.segmented.has-thumb button[aria-pressed="true"] { background: transparent; box-shadow: none; }
+
+.tool, .back, .close, .button, button.primary {
+  transition: transform 0.35s var(--spring), background 0.2s, box-shadow 0.25s;
+}
+.tool:hover { transform: translateY(-1px); }
+.tool:active, .back:active, .close:active, .button:active, button.primary:active { transform: scale(0.94); transition-duration: 0.12s; }
+.segmented button:active { transform: scale(0.92); }
+.spot { transition: background 0.25s, transform 0.35s var(--spring), box-shadow 0.25s; }
+.spot:active { transform: scale(0.98); }
+
+.view:not([hidden]) { animation: view-in 0.38s var(--ease); }
+@keyframes view-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+#theme svg { transition: transform 0.5s var(--spring); }
+#theme:active svg { transform: rotate(-30deg) scale(0.85); }
+[data-theme] #theme svg { animation: icon-in 0.55s var(--spring); }
+@keyframes icon-in { from { transform: rotate(-90deg) scale(0.4); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.pin-count { transition: transform 0.45s var(--spring), box-shadow 0.3s; }
+.team[open] { animation: team-in 0.4s var(--spring); }
+@keyframes team-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }

@@ -153,6 +153,34 @@ function withBreaks(points, maxGapMs) {
   return out;
 }
 
+// Averages chart points into fixed time buckets (x = bucket middle). Longer
+// ranges use longer buckets, so a week reads as a trend rather than noise.
+// Null values are skipped; a bucket with none is left out, which shows as a gap.
+function bucketAverage(points, bucketMs) {
+  if (!bucketMs) return points;
+  const sums = new Map();
+  for (const p of points) {
+    if (p.y == null) continue;
+    const key = Math.floor(p.x / bucketMs);
+    const b = sums.get(key) || { total: 0, n: 0 };
+    b.total += p.y;
+    b.n += 1;
+    sums.set(key, b);
+  }
+  return [...sums.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([key, b]) => ({ x: key * bucketMs + bucketMs / 2, y: b.total / b.n }));
+}
+
+// Bucket length for a time range: raw readings for 1 hour, then longer.
+function smoothingMs(hours) {
+  if (hours <= 1) return 0;
+  if (hours <= 2) return 4 * 60_000;
+  if (hours <= 6) return 10 * 60_000;
+  if (hours <= 24) return 30 * 60_000;
+  return 2 * 3_600_000;
+}
+
 function binLabels(edges) {
   return Array.from({ length: edges.length + 1 }, (_, i) => {
     if (i === 0) return `≥ ${edges[0]}`;
@@ -168,7 +196,7 @@ const state = {
   readings: {},       // device_id -> readings in the last BASELINE_H, oldest first
   week: {},           // device_id -> last 7 days, loaded when that range is picked
   selected: null,
-  hours: 6,
+  hours: 2,
   cutoff: DEFAULT_CUTOFF,
   loaded: false,
   detailOpen: false,
@@ -369,7 +397,11 @@ async function minimalStyle(theme) {
     const response = await fetch(`https://tiles.openfreemap.org/styles/${name}`);
     if (!response.ok) throw new Error(`map style ${response.status}`);
     const style = await response.json();
-    style.layers = style.layers.filter((layer) => layer.type !== "symbol");
+    // Keep only street names (and water and area names); drop footpath names,
+    // road shields and airport icons. The style has no building or shop labels.
+    // (The light "positron" and "dark" styles name these layers differently.)
+    const keep = /^(highway-name-(major|minor)|highway_name_(other|motorway)|water_name|label_|place_)/;
+    style.layers = style.layers.filter((layer) => layer.type !== "symbol" || keep.test(layer.id));
     styleCache[name] = style;
   }
   return styleCache[name];
@@ -398,7 +430,27 @@ async function setBaseLayer() {
   tiles = layer.addTo(map);
 }
 
+// Switch groups get a glass pill that slides to the selected option.
+function placeThumb(group) {
+  let thumb = group.querySelector(".thumb");
+  if (!thumb) {
+    thumb = el("span", { class: "thumb", "aria-hidden": "true" });
+    group.prepend(thumb);
+  }
+  const on = group.querySelector('button[aria-pressed="true"]');
+  if (!on || !on.offsetWidth) return;
+  thumb.style.width = `${on.offsetWidth}px`;
+  thumb.style.transform = `translateX(${on.offsetLeft}px)`;
+  group.classList.add("has-thumb");
+}
+function placeThumbs() {
+  for (const group of document.querySelectorAll(".segmented")) placeThumb(group);
+}
+
 function applyTheme(theme) {
+  // Restart the icon's spin-in each time the theme changes.
+  const icon = document.querySelectorAll("#theme svg");
+  icon.forEach((svg) => { svg.style.animation = "none"; void svg.getBoundingClientRect(); svg.style.animation = ""; });
   document.documentElement.dataset.theme = theme;
   const next = theme === "dark" ? "light" : "dark";
   const button = document.querySelector("#theme");
@@ -413,6 +465,7 @@ function applyMapType(type) {
   for (const b of document.querySelectorAll(".tools button[data-map]")) {
     b.setAttribute("aria-pressed", String(b.dataset.map === type));
   }
+  placeThumbs();
   setBaseLayer();
 }
 
@@ -420,8 +473,7 @@ function pinIcon(d, lvl, count, index) {
   const chosen = state.detailOpen && d.device_id === state.selected;
   const node = el("div", { class: `pin${chosen ? " selected" : ""}` }, [
     el("span", { class: `pin-count lvl-${lvl.level}`, text: fmt(count) }),
-    // The name tag wears the spot's chart color, matching its lines and dot.
-    el("span", { class: `pin-name tag-${index < 4 ? index + 1 : 0}`, text: placeName(d) }),
+    el("span", { class: "pin-name", text: placeName(d) }),
   ]);
   return L.divIcon({ html: node, className: "pin-icon", iconSize: null });
 }
@@ -745,12 +797,13 @@ function compareDataset(d, index, value, { fill, alpha, digits = 0, label, unlab
 function comparePoints(d, from, value) {
   const source = state.hours > BASELINE_H ? state.week[d.device_id] || [] : state.readings[d.device_id] || [];
   const interval = (d.latest && d.latest.interval_s) || 120;
+  const bucket = smoothingMs(state.hours);
   const pts = validOf(source).filter((r) => r.ts >= from).map((r) => {
     const y = value(r);
     // -120 dBFS is a failed microphone, not silence.
     return { x: snapTs(r.ts, interval), y: typeof y === "number" && y > MIC_FAILED_DBFS ? y : null };
   });
-  return withBreaks(pts, 3 * interval * 1000);
+  return withBreaks(bucketAverage(pts, bucket), Math.max(3 * interval * 1000, 2.5 * bucket));
 }
 
 function renderCompare() {
@@ -778,12 +831,13 @@ function renderCompare() {
 }
 
 function fillSeries(chart, series, readings, maxGapMs) {
+  const bucket = smoothingMs(state.hours);
   series.forEach((s, i) => {
     const pts = readings.map((r) => {
       const y = s.value(r);
       return { x: r.ts, y: typeof y === "number" ? y : null };
     });
-    chart.data.datasets[i].data = withBreaks(pts, maxGapMs);
+    chart.data.datasets[i].data = withBreaks(bucketAverage(pts, bucket), Math.max(maxGapMs, 2.5 * bucket));
   });
   chart.update();
 }
@@ -1100,6 +1154,7 @@ function start() {
       for (const other of document.querySelectorAll(".range button")) {
         other.setAttribute("aria-pressed", String(other === button));
       }
+      placeThumbs();
       if (state.hours > BASELINE_H) {
         $("#status").textContent = "Loading 7 days…";
         const ids = state.detailOpen ? [state.selected] : state.devices.map((d) => d.device_id);
@@ -1109,7 +1164,9 @@ function start() {
       renderDetail();
     });
   }
-  window.addEventListener("resize", () => renderCards());
+  window.addEventListener("resize", () => { renderCards(); placeThumbs(); });
+  placeThumbs();
+  if (document.fonts) document.fonts.ready.then(placeThumbs);  // widths change once Geist loads
   $("#status").textContent = "Loading…";
   renderCards();
   refresh();
@@ -1120,6 +1177,6 @@ if (typeof document !== "undefined" && document.querySelector("#cards")) start()
 if (typeof module !== "undefined") {
   module.exports = {
     gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, busyness, noise,
-    liveness, mergeReadings, withBreaks, binLabels,
+    liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
   };
 }

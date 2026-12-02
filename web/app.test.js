@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, busyness, noise,
-  liveness, mergeReadings, withBreaks, binLabels,
+  liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
 } = require("./app.js");
 
 const reading = (seq, minutes, interval_s = 300) => ({ seq, ts: minutes * 60_000, interval_s });
@@ -150,4 +150,21 @@ test("withBreaks inserts a null across long gaps", () => {
 test("binLabels", () => {
   const labels = binLabels([-40, -45, -50]);
   assert.deepStrictEqual(labels, ["≥ -40", "-45 to -41", "-50 to -46", "< -50"]);
+});
+
+test("bucketAverage averages points per bucket and skips nulls", () => {
+  const pts = [{ x: 0, y: 2 }, { x: 50, y: 4 }, { x: 100, y: null }, { x: 150, y: 9 }, { x: 420, y: 1 }];
+  assert.deepStrictEqual(bucketAverage(pts, 100), [
+    { x: 50, y: 3 },    // 0..99: (2 + 4) / 2
+    { x: 150, y: 9 },   // 100..199: the null is skipped
+    { x: 450, y: 1 },   // 400..499; 200..399 has nothing, so it is left out
+  ]);
+  assert.strictEqual(bucketAverage(pts, 0), pts);  // no smoothing
+  assert.deepStrictEqual(bucketAverage([{ x: 0, y: null }], 100), []);
+});
+
+test("longer ranges smooth more", () => {
+  const steps = [1, 2, 6, 24, 168].map(smoothingMs);
+  assert.strictEqual(steps[0], 0);
+  for (let i = 1; i < steps.length; i++) assert.ok(steps[i] > steps[i - 1]);
 });
