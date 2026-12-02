@@ -19,10 +19,12 @@
   --far: #c3c9d2;
   --band-1: #0e3d7e; --band-2: #1b64be; --band-3: #257de0; --band-4: #519ced; --band-5: #84b9f3;
   --lvl-0: #c6cbd3; --ink-on-0: #111827;
-  --lvl-1: #84b9f3; --ink-on-1: #0b1f3d;
-  --lvl-2: #338ced; --ink-on-2: #ffffff;
-  --lvl-3: #1b64be; --ink-on-3: #ffffff;
-  --lvl-4: #0e3d7e; --ink-on-4: #ffffff;
+  --lvl-1: #b6d5f8; --ink-on-1: #0b1f3d;
+  --lvl-2: #84b9f3; --ink-on-2: #0b1f3d;
+  --lvl-3: #338ced; --ink-on-3: #ffffff;
+  --lvl-4: #1b64be; --ink-on-4: #ffffff;
+  --lvl-5: #0e3d7e; --ink-on-5: #ffffff;
+  --packed-ring: #ff9f0a;
   --warning: #fbb315; --critical: #dc3c3d; --bad: #b3261e;
 
   /* glass */
@@ -56,10 +58,12 @@
   --far: #4a5160;
   --band-1: #b6d5f8; --band-2: #84b9f3; --band-3: #519ced; --band-4: #257de0; --band-5: #1757ac;
   --lvl-0: #4a5160; --ink-on-0: #f2f4f7;
-  --lvl-1: #1757ac; --ink-on-1: #ffffff;
-  --lvl-2: #257de0; --ink-on-2: #ffffff;
-  --lvl-3: #519ced; --ink-on-3: #0b1424;
-  --lvl-4: #9dc8f7; --ink-on-4: #0b1424;
+  --lvl-1: #b6d5f8; --ink-on-1: #0b1f3d;
+  --lvl-2: #84b9f3; --ink-on-2: #0b1f3d;
+  --lvl-3: #338ced; --ink-on-3: #ffffff;
+  --lvl-4: #1b64be; --ink-on-4: #ffffff;
+  --lvl-5: #0f4a96; --ink-on-5: #ffffff;
+  --packed-ring: #ff9f0a;
   --bad: #f28b82;
 
   --glass-top: rgba(40, 44, 54, 0.52);
@@ -142,6 +146,7 @@ button, .button, select, input { font: inherit; color: inherit; }
 .lvl-2 { background: var(--lvl-2); color: var(--ink-on-2); }
 .lvl-3 { background: var(--lvl-3); color: var(--ink-on-3); }
 .lvl-4 { background: var(--lvl-4); color: var(--ink-on-4); }
+.lvl-5 { background: var(--lvl-5); color: var(--ink-on-5); }
 
 /* ---------- top-right controls ---------- */
 .tools { position: fixed; z-index: 1000; top: 16px; right: 16px; display: flex; gap: 8px; align-items: center; }
@@ -199,7 +204,7 @@ button, .button, select, input { font: inherit; color: inherit; }
 .who { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .spot-place { font-size: 12.5px; color: var(--ink-2); padding-left: 15px; }
 .spot-level { margin-top: 3px; padding-left: 15px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 500; flex-wrap: wrap; }
-.meter { display: inline-grid; grid-template-columns: repeat(4, 10px); gap: 2px; }
+.meter { display: inline-grid; grid-template-columns: repeat(5, 10px); gap: 2px; }
 .meter i { height: 5px; }
 .meter i:not([class*="lvl-"]) { background: var(--fill-2); }
 .meter i:first-child { border-radius: 3px 0 0 3px; }
@@ -271,7 +276,7 @@ form label { display: grid; grid-template-columns: 92px 1fr; align-items: center
 .button, button.primary { border-radius: 999px; padding: 8px 16px; cursor: pointer; text-decoration: none; display: inline-block; font-weight: 500; font-size: 13.5px; }
 .button { border: 0; background: var(--fill); }
 .button:hover { background: var(--fill-2); }
-button.primary { border: 0; background: var(--lvl-3); color: var(--ink-on-3); justify-self: start; }
+button.primary { border: 0; background: var(--lvl-4); color: var(--ink-on-4); justify-self: start; }
 button.primary:hover { filter: brightness(1.08); }
 #edit-result.bad { color: var(--bad); }
 pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); border-radius: 14px; padding: 12px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -408,3 +413,14 @@ pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); bor
 @keyframes me-pulse { 0% { transform: scale(0.35); opacity: 0.9; } 80%, 100% { transform: scale(1); opacity: 0; } }
 #locate[aria-pressed="true"] { color: #0a84ff; }
 #locate.unavailable { opacity: 0.45; }
+
+/* the two lightest levels get a thin edge, so they hold against white */
+.spot-count.lvl-1, .spot-count.lvl-2, .swatch.lvl-1, .swatch.lvl-2, .meter .lvl-1, .meter .lvl-2 { outline: 1px solid rgba(27, 100, 190, 0.35); outline-offset: -1px; }
+
+/* packed (above 90%): an amber ring and glow on the pin and tile, and a tinted row */
+.spot.packed { background: color-mix(in srgb, var(--packed-ring) 14%, transparent); }
+.spot.packed:hover { background: color-mix(in srgb, var(--packed-ring) 22%, transparent); }
+.spot.packed .spot-level { color: var(--ink); font-weight: 700; }
+.spot-count.lvl-5 { box-shadow: 0 0 0 2px var(--packed-ring), 0 0 14px color-mix(in srgb, var(--packed-ring) 55%, transparent); }
+.pin-count.lvl-5 { box-shadow: 0 0 0 3px var(--packed-ring), 0 0 22px color-mix(in srgb, var(--packed-ring) 70%, transparent), 0 8px 20px rgba(0, 0, 0, 0.30); }
+.swatch.lvl-5 { outline: 2px solid var(--packed-ring); outline-offset: -1px; }

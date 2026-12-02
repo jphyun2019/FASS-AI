@@ -136,9 +136,18 @@ test("no percentage without a usable calibration", () => {
 test("busyness is the median of the last three readings, as a percentage", () => {
   const spike = busyness([at([10, 10, 10]), at([500, 0, 0]), at([12, 10, 10])], CAL);
   assert.ok(spike.percent > 50 && spike.percent < 55);
-  assert.strictEqual(spike.label, "Busy");
-  assert.strictEqual(busyness([at([0, 0, 0])], CAL).label, "Quiet");
-  assert.strictEqual(busyness([at([500, 0, 0])], CAL).label, "Very busy");
+  assert.strictEqual(spike.label, "Filling");
+  assert.strictEqual(busyness([at([0, 0, 0])], CAL).label, "Empty");
+  assert.strictEqual(busyness([at([500, 0, 0])], CAL).label, "Packed");
+});
+
+test("levels follow the percentage as shown, and packed is above 90", () => {
+  const levelAt = (percent) => busyness([at([10, 10, 10])], { ...CAL, devices_at_max: weightedDevices(at([10, 10, 10]), CAL) * 90 / percent, percent_at_max: 90 });
+  const name = (p) => levelAt(p).label;
+  assert.deepStrictEqual([0.001, 19, 20, 49, 50, 74, 75, 90, 91, 100].map((p) => p < 1 ? "Empty" : name(p)),
+    ["Empty", "Empty", "Available", "Available", "Filling", "Filling", "Full", "Full", "Packed", "Packed"]);
+  assert.strictEqual(name(90.4), "Full");    // shows 90%
+  assert.strictEqual(name(90.6), "Packed");  // shows 91%
 });
 
 test("noise ignores the -120 dBFS a failed microphone reports", () => {

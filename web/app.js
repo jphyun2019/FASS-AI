@@ -11,8 +11,9 @@ const MAX_READINGS = 5000;
 const DEFAULT_CUTOFF = -70;
 const MIC_FAILED_DBFS = -119;       // the firmware reports -120 when the microphone could not be read
 const SPARK_HOURS = 1;             // the mini-charts on the left always show the last hour
-const LEVELS = ["Quiet", "Moderate", "Busy", "Very busy"];
-const LEVEL_BOUNDS = [25, 50, 75];  // busyness percent where each level starts
+const LEVELS = ["Empty", "Available", "Filling", "Full", "Packed"];
+const PACKED = LEVELS.length;       // the last level, which is highlighted
+const LEVEL_BOUNDS = [20, 50, 75, 91];  // whole percent where each level starts; Packed is above 90
 
 // ---------- pure helpers (tested by web/app.test.js) ----------
 
@@ -154,7 +155,7 @@ function busyness(readings, cal) {
     const count = median(recent.map((r) => nearbyAt(r, DEFAULT_CUTOFF)).filter((v) => v != null));
     return { level: 0, label: "Not calibrated", current: count, percent: null };
   }
-  const index = LEVEL_BOUNDS.filter((b) => percent >= b).length;
+  const index = LEVEL_BOUNDS.filter((b) => Math.round(percent) >= b).length;  // as shown
   const current = median(recent.map((r) => weightedDevices(r, cal)).filter((v) => v != null));
   return { level: index + 1, label: LEVELS[index], current, percent };
 }
@@ -338,13 +339,13 @@ function renderCards() {
     const info = spotInfo(d);
     const lvl = levelText(info);
     const meter = el("span", { class: "meter", "aria-hidden": "true" },
-      [1, 2, 3, 4].map((i) => el("i", { class: i <= lvl.level ? `lvl-${lvl.level}` : "" })));
+      [1, 2, 3, 4, 5].map((i) => el("i", { class: i <= lvl.level ? `lvl-${lvl.level}` : "" })));
     const spark = el("canvas", { class: "spark", "aria-hidden": "true" });
     const late = info.live === "live" ? null
       : el("span", { class: `late ${info.live}`, text: info.live === "delayed" ? "Delayed" : `Offline since ${ago(d.last_seen)}` });
 
     const row = el("button", {
-      type: "button", class: "spot", "aria-pressed": String(state.detailOpen && d.device_id === state.selected),
+      type: "button", class: `spot${lvl.level === PACKED ? " packed" : ""}`, "aria-pressed": String(state.detailOpen && d.device_id === state.selected),
       "aria-label": `${placeName(d)}${d.building ? `, ${d.building}` : ""}: ${lvl.text}, ${info.busy.percent == null ? `${fmt(info.busy.current)} devices nearby` : busyValue(info.busy, info.live)}`,
       onclick: () => selectSpot(d.device_id),
     }, [
