@@ -385,10 +385,11 @@ const ATTRIBUTION = {
 
 function rasterStyle(kind, theme) {
   const satellite = kind === "satellite";
+  const id = satellite ? "satellite" : "osm";  // distinct ids, so the two are never confused
   return {
     version: 8,
     sources: {
-      base: {
+      [id]: {
         type: "raster",
         tileSize: 256,
         maxzoom: 19,
@@ -399,7 +400,7 @@ function rasterStyle(kind, theme) {
       },
     },
     layers: [{
-      id: "base", type: "raster", source: "base",
+      id: `${id}:${theme === "dark" ? "dark" : "light"}`, type: "raster", source: id,
       // Dim the imagery a little in dark mode so the panels and pins lead.
       paint: theme === "dark" ? { "raster-brightness-max": 0.78, "raster-saturation": -0.1 } : {},
     }],
@@ -440,6 +441,8 @@ async function vectorStyle(theme) {
     for (const source of Object.values(style.sources)) {
       if (source.type === "vector") source.attribution = ATTRIBUTION.openfreemap;
     }
+    // Layer ids unique to this style (see setBaseLayer).
+    for (const layer of style.layers) layer.id = `${name}:${layer.id}`;
     styleCache[name] = style;
   }
   return styleCache[name];
@@ -462,7 +465,13 @@ async function setBaseLayer() {
     }
   }
   if (request !== baseRequest) return;  // a newer switch already won
-  map.setStyle(style);  // DOM pins are not part of the style, so they stay
+  // MapLibre switches styles by "diffing" and patching layers that share an
+  // id. Between these very different styles that patch left leftovers: the
+  // light style's building cutoff at zoom 14 survived into dark mode and hid
+  // its buildings. Every layer id is now unique to its style, so a switch
+  // removes all old layers and adds all new ones (the map data is reused).
+  // A copy keeps MapLibre from touching the cached style.
+  map.setStyle(structuredClone(style));  // DOM pins are not part of the style, so they stay
 }
 
 // Switch groups get a glass pill that slides to the selected option.
