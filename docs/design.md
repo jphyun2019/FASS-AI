@@ -218,7 +218,7 @@ Every hour, for each spot, in this order (`common/calibration.py`; `weightedDevi
 
 1. **Subtract the minimum distribution.** For each night, take the quietest 60 minutes as a whole distribution over the 14 signal bins, and average the last 7 nights. A day counts only if it has a full hour of readings ending between 3 and 9 AM. Subtract it bin by bin, never below zero.
 2. **Find the max.** The 20 minutes with the most devices left. An older max is kept until a new one beats it.
-3. **Fit the cutoff.** A device at RSSI r counts 1 / (1 + e^(-(r - T) / 4 dB)): close devices count about 1, far ones about 0, and those near T in between. `max_people` is the spot's capacity, and the busiest time seen is taken as 90% of it (not the busiest of the year, and a room rarely fills), so T is where the max weighs `max_people` x 2 devices x 0.9. A spot can set `max_percent` instead of 90 when its max so far is known not to be nearly full; that max is then held, so a busier time reads above it, until `max_percent` is cleared. The 4 dB width is fixed, since one known max can only determine T.
+3. **Fit the cutoff.** A device at RSSI r counts 1 / (1 + e^(-(r - T) / 3.5 dB)): close devices count about 1, far ones about 0, and those near T in between. `max_people` is the spot's capacity, and the busiest time seen is taken as 90% of it (not the busiest of the year, and a room rarely fills), so T is where the max weighs `max_people` x 2 devices x 0.9. A spot can set `max_percent` instead of 90 when its max so far is known not to be nearly full; that max is then held, so a busier time reads above it, until `max_percent` is cleared. The 3.5 dB width is fixed (4 dB until Dec 2, 2026), since one known max can only determine T.
 4. **Over 100%.** The max is chosen by total devices before weighting, so another time can have more close devices. If any 20 minutes would read over 100%, T is raised until the busiest reads 95%, which lowers every other reading. That window is saved as `over` and kept until its time is excluded.
 5. **Percentage.** The weighted devices now over `max_people` x 2, so the max reads 90% (less if step 4 applied), shown from 0 to 100.
 
@@ -226,10 +226,10 @@ A cutoff weaker than -82 dBm is not used, because it counts the rest of the buil
 
 | Spot | `max_people` (capacity) | T (Dec 2, 2026) |
 | --- | --- | --- |
-| Carpenter | 50 | -70.5 dBm |
-| Gothic | 40 (30 at first) | -71.0 dBm |
-| JB's | 80 (70 at first) | -80.2 dBm, after step 4 |
-| Fitzpatrick | 40 | -74.6 dBm, fitted with `max_percent` 50 (20 people) for now. Excludes Dec 1 before 8:45 PM, a loud event |
+| Carpenter | 50 | -70.8 dBm |
+| Gothic | 40 (30 at first) | -71.5 dBm |
+| JB's | 80 (70 at first) | -80.7 dBm, after step 4 |
+| Fitzpatrick | 40 | -74.9 dBm, fitted with `max_percent` 50 (20 people) for now. Excludes Dec 1 before 8:45 PM, a loud event |
 
 ## 7. API
 

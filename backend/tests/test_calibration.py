@@ -38,7 +38,7 @@ def test_weighting_example_shared_with_the_website():
     # web/app.test.js checks the same numbers.
     net = cal.net_bins([10, 10, 10], [1, 0, 12])
     assert net == [9, 10, 0]  # bin by bin, never below zero
-    assert cal.weighted(net, cal.weights(EDGES, -65)) == pytest.approx(12.8033, abs=1e-3)
+    assert cal.weighted(net, cal.weights(EDGES, -65, width=4)) == pytest.approx(12.8033, abs=1e-3)
 
 
 def test_close_devices_count_fully_and_far_ones_barely():

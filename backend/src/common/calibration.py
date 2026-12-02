@@ -19,7 +19,7 @@ from datetime import datetime
 
 from dateutil import tz  # ships with boto3, with its own time zone data
 
-WIDTH_DB = 4.0
+WIDTH_DB = 3.5           # smaller is stricter; 4.0 until Dec 2, 2026
 DEVICES_PER_PERSON = 2
 PERCENT_AT_MAX = 90      # max_people is capacity; the busiest time seen is taken as this much of it
 PERCENT_WHEN_OVER = 95   # where a window that read over 100% is refitted to
