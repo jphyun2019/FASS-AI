@@ -229,7 +229,7 @@ A cutoff weaker than -82 dBm is not used, because it counts the rest of the buil
 | Carpenter | 50 | -70.8 dBm |
 | Gothic | 40 (30 at first) | -71.3 dBm |
 | JB's | 80 (70 at first) | -78.3 dBm, `max_percent` 64, fitted to estimates of 80% then 70% at noon |
-| Fitzpatrick | 40 | -74.9 dBm, fitted with `max_percent` 50 (20 people) for now. Excludes Dec 1 before 8:45 PM, a loud event |
+| Fitzpatrick | 40 | -73.2 dBm, still rising with its first busy day. Excludes Dec 1 before 8:45 PM, a loud event |
 
 ## 7. API
 
