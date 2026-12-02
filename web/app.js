@@ -146,15 +146,15 @@ function busyValue(busy, live) {
   return busy.percent == null ? fmt(busy.current) : `${Math.round(busy.percent)}%`;
 }
 
-// Sound now versus this spot's history. -120 dBFS means the mic failed.
-function noise(readings) {
-  const values = readings
-    .map((r) => r.sound && r.sound.avg_dbfs)
-    .filter((v) => typeof v === "number" && v > MIC_FAILED_DBFS);
-  const current = median(values.slice(-SMOOTH_N));
+// Sound now versus this spot's history, leaving out the spot's excluded times
+// (such as a loud event). -120 dBFS means the mic failed.
+function noise(readings, exclude = []) {
+  const heard = readings.filter((r) => r.sound && typeof r.sound.avg_dbfs === "number" && r.sound.avg_dbfs > MIC_FAILED_DBFS);
+  const current = median(heard.slice(-SMOOTH_N).map((r) => r.sound.avg_dbfs));
   if (current == null) return { label: "No sound data", current: null };
-  if (spanHours(readings) < MIN_HISTORY_H) return { label: "Learning", current };
-  const rank = percentRank(current, values);
+  const history = heard.filter((r) => !exclude.some((x) => x.from <= r.ts && r.ts < x.to));
+  if (spanHours(history) < MIN_HISTORY_H) return { label: "Learning", current };
+  const rank = percentRank(current, history.map((r) => r.sound.avg_dbfs));
   const label = rank < 1 / 3 ? "Quieter than usual" : rank > 2 / 3 ? "Louder than usual" : "Usual";
   return { label, current, rank };
 }
@@ -289,7 +289,7 @@ function spotInfo(d) {
   return {
     readings,
     busy: busyness(readings, d.calibration),
-    sound: noise(readings),
+    sound: noise(readings, d.exclude),
     live: liveness(d.last_seen, latest.interval_s),
   };
 }

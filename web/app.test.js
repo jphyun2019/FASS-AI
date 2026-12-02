@@ -131,6 +131,16 @@ test("noise ignores the -120 dBFS a failed microphone reports", () => {
   assert.strictEqual(noise(quiet).label, "Louder than usual");
 });
 
+test("noise leaves out excluded times", () => {
+  const s = (m, avg) => ({ ts: m * 60_000, sound: { avg_dbfs: avg } });
+  const readings = [];
+  for (let m = 0; m < 240; m += 5) readings.push(s(m, -40));     // a loud event
+  for (let m = 240; m < 480; m += 10) readings.push(s(m, -60));  // then a normal night
+  readings.push(s(480, -50), s(482, -50), s(484, -50));
+  assert.strictEqual(noise(readings).label, "Usual");
+  assert.strictEqual(noise(readings, [{ from: 0, to: 240 * 60_000 }]).label, "Louder than usual");
+});
+
 test("liveness: live, then delayed, then offline", () => {
   const now = 10_000_000;
   assert.strictEqual(liveness(now - 100_000, 120, now), "live");
