@@ -202,7 +202,7 @@ const state = {
   detailOpen: false,
 };
 const charts = {};
-let map = null, tiles = null;
+let map = null;
 const markers = {};
 const $ = (selector) => document.querySelector(selector);
 
@@ -373,25 +373,41 @@ function systemTheme() {
   return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-// Base maps. "map" is OpenFreeMap's vector map with every text and icon
-// layer removed, so the pins are the only labels; "satellite" is Esri
-// imagery. Neither needs an API key. If the vector map cannot load, the
+// Base maps, drawn by MapLibre. "map" is OpenFreeMap's vector map with only
+// street names kept, so the pins are the only place names; "satellite" is
+// Esri imagery. Neither needs an API key. If the vector map cannot load, the
 // OpenStreetMap raster map stands in.
-function rasterLayer(kind) {
-  if (kind === "satellite") {
-    return L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
-      maxZoom: 20, maxNativeZoom: 19, className: "map-tiles",
-      attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics",
-    });
-  }
-  return L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 20, maxNativeZoom: 19, className: "map-tiles",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-  });
+const ATTRIBUTION = {
+  openfreemap: '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  esri: "Imagery &copy; Esri, Maxar, Earthstar Geographics",
+  osm: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+};
+
+function rasterStyle(kind, theme) {
+  const satellite = kind === "satellite";
+  return {
+    version: 8,
+    sources: {
+      base: {
+        type: "raster",
+        tileSize: 256,
+        maxzoom: 19,
+        tiles: [satellite
+          ? "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+          : "https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+        attribution: satellite ? ATTRIBUTION.esri : ATTRIBUTION.osm,
+      },
+    },
+    layers: [{
+      id: "base", type: "raster", source: "base",
+      // Dim the imagery a little in dark mode so the panels and pins lead.
+      paint: theme === "dark" ? { "raster-brightness-max": 0.78, "raster-saturation": -0.1 } : {},
+    }],
+  };
 }
 
 const styleCache = {};
-async function minimalStyle(theme) {
+async function vectorStyle(theme) {
   // Light: "liberty", a colorful map with green lawns and woods. Dark: "dark",
   // with its parks and woods tinted deep green so campus greenery still shows.
   const name = theme === "dark" ? "dark" : "liberty";
@@ -418,6 +434,9 @@ async function minimalStyle(theme) {
       const at = style.layers.findIndex((layer) => layer.type !== "background");
       style.layers.splice(Math.max(at, 0), 0, lawn);
     }
+    for (const source of Object.values(style.sources)) {
+      if (source.type === "vector") source.attribution = ATTRIBUTION.openfreemap;
+    }
     styleCache[name] = style;
   }
   return styleCache[name];
@@ -428,22 +447,19 @@ async function setBaseLayer() {
   if (!map) return;
   const request = ++baseRequest;
   const kind = document.documentElement.dataset.map;
-  let layer;
-  if (kind === "satellite" || typeof L.maplibreGL !== "function") {
-    layer = rasterLayer(kind);
+  const theme = document.documentElement.dataset.theme;
+  let style;
+  if (kind === "satellite") {
+    style = rasterStyle("satellite", theme);
   } else {
     try {
-      layer = L.maplibreGL({
-        style: await minimalStyle(document.documentElement.dataset.theme),
-        attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-      });
+      style = await vectorStyle(theme);
     } catch (_) {
-      layer = rasterLayer("osm");
+      style = rasterStyle("osm", theme);
     }
   }
   if (request !== baseRequest) return;  // a newer switch already won
-  if (tiles) map.removeLayer(tiles);
-  tiles = layer.addTo(map);
+  map.setStyle(style);  // DOM pins are not part of the style, so they stay
 }
 
 // Switch groups get a glass pill that slides to the selected option.
@@ -485,84 +501,85 @@ function applyMapType(type) {
   setBaseLayer();
 }
 
-function pinIcon(d, lvl, count, index) {
-  const chosen = state.detailOpen && d.device_id === state.selected;
-  const node = el("div", { class: `pin${chosen ? " selected" : ""}` }, [
+// One pin: the count bubble in its busyness color, with the place name under it.
+function pinContent(d, lvl, count) {
+  return [
     el("span", { class: `pin-count lvl-${lvl.level}`, text: fmt(count) }),
     el("span", { class: "pin-name", text: placeName(d) }),
-  ]);
-  return L.divIcon({ html: node, className: "pin-icon", iconSize: null });
+  ];
 }
 
-// Keeps the spots clear of the floating panels when fitting the map.
+// Space the floating panels take up, so "home" frames the spots in the clear part.
 function mapPadding() {
-  if (innerWidth <= 760) return { paddingTopLeft: [40, 70], paddingBottomRight: [40, 30] };
-  const board = $(".board").getBoundingClientRect().right + 40;
-  const drawer = innerWidth - $("#detail").getBoundingClientRect().left + 40;
-  return { paddingTopLeft: [board, 90], paddingBottomRight: [drawer, 50] };
+  if (innerWidth <= 760) return { top: 70, bottom: 40, left: 40, right: 40 };
+  const left = $(".board").getBoundingClientRect().right + 50;
+  const right = innerWidth - $("#detail").getBoundingClientRect().left + 50;
+  return { top: 100, bottom: 60, left, right };
 }
 
-// The "home" view: every spot in frame, clear of the panels. `animate` flies
-// there smoothly. The first time, it also fences the map in: panning stops a
-// little past campus and zooming out stops a little past this view.
-let fenced = false;
+// The "home" view: every spot in frame, clear of the panels. `animate` glides
+// there; otherwise it jumps (used once, when the page first loads).
 function fitSpots(animate = false) {
   const placed = state.devices.filter((d) => typeof d.lat === "number" && typeof d.lon === "number");
   if (!map || !placed.length) return;
-  const bounds = L.latLngBounds(placed.map((d) => [d.lat, d.lon]));
-  const options = { ...mapPadding(), maxZoom: 18 };
-  if (animate) {
-    map.flyToBounds(bounds, { ...options, duration: 0.9, easeLinearity: 0.2 });
-    return;
-  }
-  map.fitBounds(bounds, { ...options, animate: fenced });  // the first fit is instant, so its zoom is final
-  if (!fenced) {
-    fenced = true;
-    map.setMaxBounds(bounds.pad(1.6));
-    map.setMinZoom(Math.max(0, map.getZoom() - 1.5));
-  }
+  const bounds = new maplibregl.LngLatBounds();
+  for (const d of placed) bounds.extend([d.lon, d.lat]);
+  map.fitBounds(bounds, {
+    padding: mapPadding(), maxZoom: 17.5,
+    duration: animate ? 1200 : 0,
+    essential: true,
+    easing: (t) => 1 - Math.pow(1 - t, 3),  // ease out: quick start, soft landing
+  });
 }
 
 function renderMap() {
-  if (typeof L === "undefined") return;
+  if (typeof maplibregl === "undefined") return;
   if (!map) {
-    map = L.map("map", {
-      zoomControl: false,
-      attributionControl: true,
-      // Smooth, fractional zoom from wheels and trackpads.
-      zoomSnap: 0.1,
-      zoomDelta: 0.5,
-      wheelPxPerZoomLevel: 140,
-      wheelDebounceTime: 20,
-      // Drags keep gliding after release, then ease to a stop.
-      inertia: true,
-      inertiaDeceleration: 1600,
-      inertiaMaxSpeed: 2400,
-      easeLinearity: 0.15,
-      // Firm edge at the fence set by fitSpots.
-      maxBoundsViscosity: 0.9,
+    map = new maplibregl.Map({
+      container: "map",
+      // A plain background until the real style arrives.
+      style: { version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": cssVar("--page") } }] },
+      center: [-78.9393, 36.0018],
+      zoom: 16.5,
+      attributionControl: false,
+      dragRotate: false,
+      pitchWithRotate: false,
+      fadeDuration: 150,
     });
-    L.control.zoom({ position: "bottomright" }).addTo(map);
+    map.touchZoomRotate.disableRotation();
+    // Drags glide after release and ease to a stop.
+    map.dragPan.enable({ linearity: 0.25, deceleration: 1800, maxSpeed: 1800, easing: (t) => 1 - Math.pow(1 - t, 3) });
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+    map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
     setBaseLayer();
-    map.setView([36.0018, -78.9393], 17);
-    // Clicking the map itself (not a pin) goes back to the All spots view.
-    map.on("click", () => { if (state.detailOpen) showAll(); });
+    // Clicking the map itself (not a pin) pulls back to all spots.
+    map.on("click", (event) => {
+      if (event.originalEvent && event.originalEvent.target.closest(".pin")) return;
+      showAll();
+    });
   }
   let added = false;
-  state.devices.forEach((d, index) => {
+  state.devices.forEach((d) => {
     if (typeof d.lat !== "number" || typeof d.lon !== "number") return;
     const info = spotInfo(d);
-    const icon = pinIcon(d, levelText(info), info.busy.current, index);
+    const content = pinContent(d, levelText(info), info.busy.current);
+    const chosen = state.detailOpen && d.device_id === state.selected;
     let marker = markers[d.device_id];
     if (!marker) {
-      marker = L.marker([d.lat, d.lon], { icon, keyboard: true, title: placeName(d), riseOnHover: true }).addTo(map);
-      marker.on("click", () => selectSpot(d.device_id));
+      const node = el("div", { class: "pin", role: "button", tabindex: "0", "aria-label": placeName(d) });
+      node.addEventListener("click", (event) => { event.stopPropagation(); selectSpot(d.device_id); });
+      node.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") selectSpot(d.device_id); });
+      // Anchor at the bubble's center: the element's top, moved up half the bubble.
+      marker = new maplibregl.Marker({ element: node, anchor: "top", offset: [0, -23] }).setLngLat([d.lon, d.lat]).addTo(map);
       markers[d.device_id] = marker;
       added = true;
     } else {
-      marker.setLatLng([d.lat, d.lon]).setIcon(icon);
+      marker.setLngLat([d.lon, d.lat]);
     }
-    marker.setZIndexOffset(state.detailOpen && d.device_id === state.selected ? 1000 : 0);
+    const node = marker.getElement();
+    node.replaceChildren(...content);
+    node.classList.toggle("selected", chosen);
+    node.style.zIndex = chosen ? "2" : "1";
   });
   if (added) fitSpots();
 }
@@ -1134,7 +1151,29 @@ async function selectSpot(deviceId) {
   fillEditForm();
 }
 
+// Full screen: the whole page, panels included, fills the screen. The
+// button's icon and label follow the browser's state, so Esc works too.
+function syncFullscreen() {
+  const on = Boolean(document.fullscreenElement);
+  const root = document.documentElement;
+  if (on) root.dataset.full = "1";
+  else delete root.dataset.full;
+  const button = $("#fullscreen");
+  button.setAttribute("aria-pressed", String(on));
+  button.setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
+  button.title = on ? "Exit full screen" : "Full screen";
+  if (map) setTimeout(() => map.resize(), 60);
+}
+
+function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  } catch (_) { /* full screen not allowed here */ }
+}
+
 function showAll() {
+  fitSpots(true);  // back to the view of all spots
   state.detailOpen = false;
   history.replaceState(null, "", location.pathname + location.search);
   renderCards();
@@ -1157,6 +1196,9 @@ function start() {
   buildCharts();
   $("#refresh").addEventListener("click", refresh);
   $("#back").addEventListener("click", showAll);
+  $("#fullscreen").addEventListener("click", toggleFullscreen);
+  document.addEventListener("fullscreenchange", syncFullscreen);
+  if (!document.documentElement.requestFullscreen) $("#fullscreen").hidden = true;  // e.g. iPhone Safari
   $("#open-team").addEventListener("click", () => {
     renderHealth();
     renderCutoffs();
