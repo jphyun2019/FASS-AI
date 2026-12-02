@@ -392,16 +392,32 @@ function rasterLayer(kind) {
 
 const styleCache = {};
 async function minimalStyle(theme) {
-  const name = theme === "dark" ? "dark" : "positron";
+  // Light: "liberty", a colorful map with green lawns and woods. Dark: "dark",
+  // with its parks and woods tinted deep green so campus greenery still shows.
+  const name = theme === "dark" ? "dark" : "liberty";
   if (!styleCache[name]) {
     const response = await fetch(`https://tiles.openfreemap.org/styles/${name}`);
     if (!response.ok) throw new Error(`map style ${response.status}`);
     const style = await response.json();
     // Keep only street names (and water and area names); drop footpath names,
-    // road shields and airport icons. The style has no building or shop labels.
-    // (The light "positron" and "dark" styles name these layers differently.)
+    // shop and building labels, road shields and icons. The pins are the only
+    // place names. (The two styles name these layers differently.)
     const keep = /^(highway-name-(major|minor)|highway_name_(other|motorway)|water_name|label_|place_)/;
     style.layers = style.layers.filter((layer) => layer.type !== "symbol" || keep.test(layer.id));
+    if (name === "dark") {
+      for (const layer of style.layers) {
+        if (layer.type === "fill" && /park|wood|grass/.test(layer.id)) {
+          layer.paint = { ...layer.paint, "fill-color": /wood/.test(layer.id) ? "#1d3324" : "#1a2e22", "fill-opacity": 1 };
+        }
+      }
+      // The dark style has no lawn layer, and most campus green is lawn.
+      const lawn = {
+        id: "campus-lawn", type: "fill", source: "openmaptiles", "source-layer": "landcover",
+        filter: ["in", "class", "grass", "farmland"], paint: { "fill-color": "#1a2e22" },
+      };
+      const at = style.layers.findIndex((layer) => layer.type !== "background");
+      style.layers.splice(Math.max(at, 0), 0, lawn);
+    }
     styleCache[name] = style;
   }
   return styleCache[name];
