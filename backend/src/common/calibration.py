@@ -8,7 +8,9 @@
    ones about 0, and only devices near T are in between. T is where the max
    weighs 90% of capacity: max_people * 2 devices * 0.9. It is saved until a
    new max replaces it.
-4. Busyness is the weighted devices now over full capacity, so the max reads 90%.
+4. If any 20 minutes would then read over 100%, T is raised until the busiest
+   reads PERCENT_WHEN_OVER. That window is kept, so the fix outlives the history.
+5. Busyness is the weighted devices now over full capacity.
 
 web/app.js holds the same weighting (weightedDevices); keep the two in step.
 """
@@ -20,6 +22,7 @@ from dateutil import tz  # ships with boto3, with its own time zone data
 WIDTH_DB = 4.0
 DEVICES_PER_PERSON = 2
 PERCENT_AT_MAX = 90      # max_people is capacity; the busiest time seen is taken as this much of it
+PERCENT_WHEN_OVER = 95   # where a window that read over 100% is refitted to
 BASELINE_WINDOW_S = 3600
 BASELINE_NIGHTS = 7
 PEAK_WINDOW_S = 1200
@@ -117,9 +120,34 @@ def find_max(candidates, base):
     return max(((net_bins(c[0], base), c) for c in candidates), key=lambda x: sum(x[0]), default=(None, None))
 
 
-def calibrate(readings, max_people, exclude=(), previous=None):
+def refit_over_full(threshold, candidates, base, edges, full):
+    """(T, window): T raised so no candidate reads over 100%, the busiest then
+    reading PERCENT_WHEN_OVER; (T unchanged, None) if none was over."""
+    nets = [(net_bins(c[0], base), c) for c in candidates]
+
+    def busiest(t):
+        w = weights(edges, t)
+        return max(((weighted(net, w), net, c) for net, c in nets), key=lambda x: x[0])
+
+    if busiest(threshold)[0] <= full:
+        return threshold, None
+    goal, window = full * PERCENT_WHEN_OVER / 100, None
+    while True:  # each pass raises T to fix the busiest window, until none is above the goal
+        devices, net, candidate = busiest(threshold)
+        if devices <= goal * (1 + 1e-6):
+            return threshold, window
+        threshold, window = solve_threshold(net, edges, goal), candidate
+
+
+def _stored(window):
+    return {"bins": [round(b, 3) for b in window[0]], "from": window[1], "to": window[2]}
+
+
+def calibrate(readings, max_people, exclude=(), previous=None, max_percent=None):
     """The calibration to store for a spot. `previous` keeps an older max alive
-    after its readings leave the history that is loaded."""
+    after its readings leave the history that is loaded. `max_percent` is for a
+    spot whose max so far is known not to be full: that max is taken as this
+    much of capacity and then held, so busier times read above it."""
     good = usable(readings, exclude)
     if not good:
         return {"status": "needs_data"}
@@ -131,21 +159,30 @@ def calibrate(readings, max_people, exclude=(), previous=None):
     if not max_people:
         return result
 
+    percent_at_max = max_percent or PERCENT_AT_MAX
     candidates = windows(good, PEAK_WINDOW_S)
-    old = (previous or {}).get("peak")
-    if old and previous.get("edges") == edges and not any(
-            x["from"] <= old["to"] and old["from"] < x["to"] for x in exclude):
-        candidates.append((old["bins"], old["from"], old["to"]))
-    target = max_people * DEVICES_PER_PERSON * PERCENT_AT_MAX / 100
+    held = None
+    for name in ("peak", "over"):
+        old = (previous or {}).get(name)
+        if old and previous.get("edges") == edges and not any(
+                x["from"] <= old["to"] and old["from"] < x["to"] for x in exclude):
+            candidates.append((old["bins"], old["from"], old["to"]))
+            if name == "peak" and max_percent and previous.get("percent_at_max") == max_percent:
+                held = candidates[-1]
+    target = max_people * DEVICES_PER_PERSON * percent_at_max / 100
     # Solve on the rounded baseline that is stored, so the site agrees exactly.
-    net, window = find_max(candidates, result["baseline"])
+    net, window = find_max([held] if held else candidates, result["baseline"])
     threshold = solve_threshold(net, edges, target) if net else None
-    result.update(max_people=max_people, devices_at_max=round(target, 3), percent_at_max=PERCENT_AT_MAX, width_db=WIDTH_DB)
+    result.update(max_people=max_people, devices_at_max=round(target, 3), percent_at_max=percent_at_max, width_db=WIDTH_DB)
     if threshold is None or threshold < MIN_THRESHOLD:
         result["status"] = "needs_max"
         if threshold is not None:
             result["candidate_threshold"] = round(threshold, 2)
         return result
-    result.update(status="ready", threshold=round(threshold, 3),
-                  peak={"bins": [round(b, 3) for b in window[0]], "from": window[1], "to": window[2]})
+    result["peak"] = _stored(window)
+    threshold, over = refit_over_full(
+        threshold, candidates, result["baseline"], edges, max_people * DEVICES_PER_PERSON)
+    if over:
+        result["over"] = _stored(over)
+    result.update(status="ready", threshold=round(threshold, 3))
     return result

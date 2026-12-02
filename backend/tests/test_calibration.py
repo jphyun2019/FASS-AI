@@ -110,6 +110,61 @@ def test_more_people_than_devices_heard_needs_a_max():
     assert result["status"] == "needs_max" and "candidate_threshold" not in result
 
 
+def over_day(date, close=(90, 0, 12)):
+    """A normal day, plus 2 PM to 3 PM with fewer devices in total but closer ones."""
+    readings = day(date)
+    for r in readings:
+        if local(*date, 14) <= r["ts"] < local(*date, 15):
+            r["ble"]["rssi_counts"] = list(close)
+    return readings
+
+
+def percent(result, bins):
+    net = cal.net_bins(bins, result["baseline"])
+    devices = cal.weighted(net, cal.weights(result["edges"], result["threshold"]))
+    return devices / result["devices_at_max"] * result["percent_at_max"]
+
+
+def test_going_over_100_refits_the_cutoff_to_95():
+    result = cal.calibrate(over_day((2026, 12, 3)), 30)
+    assert result["peak"]["bins"] == [31, 40, 52]  # still the max by total devices
+    assert result["over"]["bins"] == [90, 0, 12]
+    assert percent(result, [90, 0, 12]) == pytest.approx(95, abs=0.05)
+    assert percent(result, [31, 40, 52]) < 90      # a stricter cutoff lowers everything else
+    assert result["threshold"] > cal.calibrate(day((2026, 12, 3)), 30)["threshold"]
+
+
+def test_staying_under_100_leaves_the_max_at_90():
+    result = cal.calibrate(day((2026, 12, 3)), 30)
+    assert "over" not in result and percent(result, result["peak"]["bins"]) == pytest.approx(90, abs=0.05)
+
+
+def test_the_over_100_fix_outlives_the_history_until_excluded():
+    old = cal.calibrate(over_day((2026, 12, 3)), 30)
+    later = cal.calibrate(day((2026, 12, 20)), 30, previous=old)
+    assert later["over"] == old["over"] and later["threshold"] == pytest.approx(old["threshold"], abs=0.01)
+    dropped = cal.calibrate(day((2026, 12, 20)), 30, [{"from": 0, "to": local(2026, 12, 4, 0)}], old)
+    assert "over" not in dropped
+
+
+def test_a_spot_can_fit_its_max_to_another_percentage_and_hold_it():
+    first = cal.calibrate(day((2026, 12, 3)), 30, max_percent=50)
+    assert first["devices_at_max"] == 30 and first["percent_at_max"] == 50
+    assert percent(first, first["peak"]["bins"]) == pytest.approx(50, abs=0.05)
+    busier = cal.calibrate(day((2026, 12, 4), busy=(45, 60, 70)), 30, previous=first, max_percent=50)
+    assert busier["peak"] == first["peak"]            # held, so the busier time reads higher
+    assert 60 < percent(busier, [45, 60, 70]) < 100
+    # Back to the default, the busier time is the max again.
+    normal = cal.calibrate(day((2026, 12, 4), busy=(45, 60, 70)), 30, previous=busier)
+    assert normal["peak"]["bins"] == [45, 60, 70] and normal["percent_at_max"] == 90
+
+
+def test_a_held_max_still_refits_when_it_goes_over_100():
+    first = cal.calibrate(day((2026, 12, 3)), 30, max_percent=50)
+    result = cal.calibrate(day((2026, 12, 4), busy=(150, 150, 150)), 30, previous=first, max_percent=50)
+    assert percent(result, [150, 150, 150]) == pytest.approx(95, abs=0.05)
+
+
 def test_without_a_max_people_the_baseline_is_still_kept():
     result = cal.calibrate(day((2026, 12, 3)), None)
     assert result["status"] == "needs_max_people" and result["baseline"] == [1, 0, 12]
@@ -141,6 +196,7 @@ def put(body, key=ADMIN_KEY):
 
 def test_max_people_and_exclude_can_be_set(post_reading, sample):
     post_reading(sample)
+    assert put({"max_percent": 50})[1]["max_percent"] == 50
     status, body = put({"max_people": 70, "exclude": [{"from": 1, "to": 2}]})
     assert status == 200 and body["max_people"] == 70 and body["exclude"] == [{"from": 1, "to": 2}]
     assert put({"max_people": 70}, key="wrong")[0] == 401
@@ -148,6 +204,7 @@ def test_max_people_and_exclude_can_be_set(post_reading, sample):
 
 @pytest.mark.parametrize("body", [
     {"max_people": 0}, {"max_people": 1.5}, {"max_people": "70"}, {"max_people": True},
+    {"max_percent": 0}, {"max_percent": 101}, {"max_percent": 50.5},
     {"exclude": {}}, {"exclude": [{"from": 2, "to": 1}]}, {"exclude": [{"from": 1}]},
     {"exclude": [{"from": 1, "to": 2, "x": 3}]}, {"exclude": [{"from": 1, "to": 2}] * 21},
     {"calibration": {}},

@@ -192,7 +192,7 @@ The backend is five AWS services (EventBridge runs the hourly job) defined in on
 | Table | Partition key | Sort key | Contents |
 | --- | --- | --- | --- |
 | `readings` | `device_id` | `ts` (epoch milliseconds) | The full payload, plus `received_at`, `valid`, `flags` |
-| `devices` | `device_id` | none | Location name, building, latitude, longitude, notes, `last_seen`, latest reading, `max_people`, `exclude`, `calibration` |
+| `devices` | `device_id` | none | Location name, building, latitude, longitude, notes, `last_seen`, latest reading, `max_people`, `max_percent`, `exclude`, `calibration` |
 
 The `devices` row is updated on every upload, so the website's overview needs one small read instead of a query per device. A device that uploads for the first time gets a row automatically with the location left blank.
 
@@ -218,17 +218,18 @@ Every hour, for each spot, in this order (`common/calibration.py`; `weightedDevi
 
 1. **Subtract the minimum distribution.** For each night, take the quietest 60 minutes as a whole distribution over the 14 signal bins, and average the last 7 nights. A day counts only if it has a full hour of readings ending between 3 and 9 AM. Subtract it bin by bin, never below zero.
 2. **Find the max.** The 20 minutes with the most devices left. An older max is kept until a new one beats it.
-3. **Fit the cutoff.** A device at RSSI r counts 1 / (1 + e^(-(r - T) / 4 dB)): close devices count about 1, far ones about 0, and those near T in between. `max_people` is the spot's capacity, and the busiest time seen is taken as 90% of it (not the busiest of the year, and a room rarely fills), so T is where the max weighs `max_people` x 2 devices x 0.9. The 4 dB width is fixed, since one known max can only determine T.
-4. **Percentage.** The weighted devices now over `max_people` x 2, so the max reads 90%, shown from 0 to 100. A moment can weigh more than the max, since the max is chosen by total devices before weighting; it can read up to 100.
+3. **Fit the cutoff.** A device at RSSI r counts 1 / (1 + e^(-(r - T) / 4 dB)): close devices count about 1, far ones about 0, and those near T in between. `max_people` is the spot's capacity, and the busiest time seen is taken as 90% of it (not the busiest of the year, and a room rarely fills), so T is where the max weighs `max_people` x 2 devices x 0.9. A spot can set `max_percent` instead of 90 when its max so far is known not to be nearly full; that max is then held, so a busier time reads above it, until `max_percent` is cleared. The 4 dB width is fixed, since one known max can only determine T.
+4. **Over 100%.** The max is chosen by total devices before weighting, so another time can have more close devices. If any 20 minutes would read over 100%, T is raised until the busiest reads 95%, which lowers every other reading. That window is saved as `over` and kept until its time is excluded.
+5. **Percentage.** The weighted devices now over `max_people` x 2, so the max reads 90% (less if step 4 applied), shown from 0 to 100.
 
 A cutoff weaker than -82 dBm is not used, because it counts the rest of the building; the spot shows a device count until a busier time gives a usable one. Invalid, overflowed and brownout readings, and times listed in the spot's `exclude`, do not set a min or max but still appear on charts. A new max changes T for past readings too.
 
-| Spot | `max_people` (capacity) | First T (Dec 2, 2026) |
+| Spot | `max_people` (capacity) | T (Dec 2, 2026) |
 | --- | --- | --- |
 | Carpenter | 50 | -70.5 dBm |
-| Gothic | 30 | -69.1 dBm |
-| JB's | 70 | -79.7 dBm |
-| Fitzpatrick | 40 | none yet (-84.7, from a nearly empty room). Excludes Dec 1 before 8:45 PM, a loud event |
+| Gothic | 40 (30 at first) | -71.0 dBm |
+| JB's | 80 (70 at first) | -80.2 dBm, after step 4 |
+| Fitzpatrick | 40 | -74.6 dBm, fitted with `max_percent` 50 (20 people) for now. Excludes Dec 1 before 8:45 PM, a loud event |
 
 ## 7. API
 
@@ -240,7 +241,7 @@ Six endpoints under `/v1`. The mobile app will later use the same read endpoints
 | `GET /v1/devices` | None | All devices with location, `last_seen`, and latest reading |
 | `GET /v1/devices/{id}/readings` | None | Time series for one device. Query: `from`, `to` (epoch ms), `limit` (default 500), `include_invalid` |
 | `GET /v1/readings.csv` | None | Same data as CSV for one device or all, for analysis and later model training |
-| `PUT /v1/devices/{id}` | Admin key | Set location name, building, coordinates, notes, `max_people`, `exclude` |
+| `PUT /v1/devices/{id}` | Admin key | Set location name, building, coordinates, notes, `max_people`, `max_percent`, `exclude` |
 | `GET /v1/health` | None | Returns `{"ok": true}` and the deployed version |
 
 Example response from `GET /v1/devices`:

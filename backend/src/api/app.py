@@ -13,7 +13,7 @@ MAX_LIMIT = 5000
 
 META_TEXT = ("location", "building", "notes")
 META_RANGE = {"lat": 90, "lon": 180}
-META_CALIBRATION = ("max_people", "exclude")  # inputs to common/calibration.py
+META_CALIBRATION = ("max_people", "max_percent", "exclude")  # inputs to common/calibration.py
 MAX_EXCLUDE = 20
 
 CSV_COLUMNS = [
@@ -39,6 +39,9 @@ def _check_calibration_field(name, value):
     if name == "max_people":
         if not (_integer(value) and 1 <= value <= 10_000):
             raise BadRequest("max_people must be a whole number from 1 to 10000, or null")
+    elif name == "max_percent":
+        if not (_integer(value) and 1 <= value <= 100):
+            raise BadRequest("max_percent must be a whole number from 1 to 100, or null")
     elif not (isinstance(value, list) and len(value) <= MAX_EXCLUDE and all(
             isinstance(x, dict) and set(x) == {"from", "to"} and _integer(x["from"]) and _integer(x["to"])
             and 0 <= x["from"] < x["to"] < 10**14 for x in value)):
@@ -66,6 +69,7 @@ def _device_view(row, now):
         "lon": row.get("lon"),
         "notes": row.get("notes"),
         "max_people": row.get("max_people"),
+        "max_percent": row.get("max_percent"),
         "exclude": row.get("exclude") or [],
         "calibration": row.get("calibration"),
         "last_seen": last_seen,

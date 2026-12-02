@@ -15,7 +15,8 @@ def handler(event, context):
             if not readings:
                 continue  # keep the last calibration of a spot that has gone quiet
             result = calibration.calibrate(
-                readings, row.get("max_people"), row.get("exclude") or [], row.get("calibration"))
+                readings, row.get("max_people"), row.get("exclude") or [], row.get("calibration"),
+                row.get("max_percent"))
             store.set_calibration(device_id, {**result, "updated_at": now})
             summary[device_id] = result["status"]
         except Exception as exc:  # one bad spot must not stop the others
