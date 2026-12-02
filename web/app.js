@@ -345,8 +345,12 @@ function systemTheme() {
   return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function tileLayer() {
-  if (document.documentElement.dataset.map === "satellite") {
+// Base maps. "map" is OpenFreeMap's vector map with every text and icon
+// layer removed, so the pins are the only labels; "satellite" is Esri
+// imagery. Neither needs an API key. If the vector map cannot load, the
+// OpenStreetMap raster map stands in.
+function rasterLayer(kind) {
+  if (kind === "satellite") {
     return L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
       maxZoom: 20, maxNativeZoom: 19, className: "map-tiles",
       attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics",
@@ -356,6 +360,42 @@ function tileLayer() {
     maxZoom: 20, maxNativeZoom: 19, className: "map-tiles",
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   });
+}
+
+const styleCache = {};
+async function minimalStyle(theme) {
+  const name = theme === "dark" ? "dark" : "positron";
+  if (!styleCache[name]) {
+    const response = await fetch(`https://tiles.openfreemap.org/styles/${name}`);
+    if (!response.ok) throw new Error(`map style ${response.status}`);
+    const style = await response.json();
+    style.layers = style.layers.filter((layer) => layer.type !== "symbol");
+    styleCache[name] = style;
+  }
+  return styleCache[name];
+}
+
+let baseRequest = 0;
+async function setBaseLayer() {
+  if (!map) return;
+  const request = ++baseRequest;
+  const kind = document.documentElement.dataset.map;
+  let layer;
+  if (kind === "satellite" || typeof L.maplibreGL !== "function") {
+    layer = rasterLayer(kind);
+  } else {
+    try {
+      layer = L.maplibreGL({
+        style: await minimalStyle(document.documentElement.dataset.theme),
+        attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      });
+    } catch (_) {
+      layer = rasterLayer("osm");
+    }
+  }
+  if (request !== baseRequest) return;  // a newer switch already won
+  if (tiles) map.removeLayer(tiles);
+  tiles = layer.addTo(map);
 }
 
 function applyTheme(theme) {
@@ -373,17 +413,15 @@ function applyMapType(type) {
   for (const b of document.querySelectorAll(".tools button[data-map]")) {
     b.setAttribute("aria-pressed", String(b.dataset.map === type));
   }
-  if (map && tiles) {
-    map.removeLayer(tiles);
-    tiles = tileLayer().addTo(map);
-  }
+  setBaseLayer();
 }
 
-function pinIcon(d, lvl, count) {
+function pinIcon(d, lvl, count, index) {
   const chosen = state.detailOpen && d.device_id === state.selected;
   const node = el("div", { class: `pin${chosen ? " selected" : ""}` }, [
     el("span", { class: `pin-count lvl-${lvl.level}`, text: fmt(count) }),
-    el("span", { class: "pin-name", text: placeName(d) }),
+    // The name tag wears the spot's chart color, matching its lines and dot.
+    el("span", { class: `pin-name tag-${index < 4 ? index + 1 : 0}`, text: placeName(d) }),
   ]);
   return L.divIcon({ html: node, className: "pin-icon", iconSize: null });
 }
@@ -407,16 +445,16 @@ function renderMap() {
   if (!map) {
     map = L.map("map", { zoomControl: false, attributionControl: true });
     L.control.zoom({ position: "bottomright" }).addTo(map);
-    tiles = tileLayer().addTo(map);
+    setBaseLayer();
     map.setView([36.0018, -78.9393], 17);
     // Clicking the map itself (not a pin) goes back to the All spots view.
     map.on("click", () => { if (state.detailOpen) showAll(); });
   }
   let added = false;
-  for (const d of state.devices) {
-    if (typeof d.lat !== "number" || typeof d.lon !== "number") continue;
+  state.devices.forEach((d, index) => {
+    if (typeof d.lat !== "number" || typeof d.lon !== "number") return;
     const info = spotInfo(d);
-    const icon = pinIcon(d, levelText(info), info.busy.current);
+    const icon = pinIcon(d, levelText(info), info.busy.current, index);
     let marker = markers[d.device_id];
     if (!marker) {
       marker = L.marker([d.lat, d.lon], { icon, keyboard: true, title: placeName(d), riseOnHover: true }).addTo(map);
@@ -427,7 +465,7 @@ function renderMap() {
       marker.setLatLng([d.lat, d.lon]).setIcon(icon);
     }
     marker.setZIndexOffset(state.detailOpen && d.device_id === state.selected ? 1000 : 0);
-  }
+  });
   if (added) fitSpots();
 }
 
@@ -1039,12 +1077,14 @@ function start() {
     const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     savePref("theme", theme);
     applyTheme(theme);
-    buildCharts();  // chart colors come from the theme's CSS variables
+    setBaseLayer();  // the plain map has a light and a dark style
+    buildCharts();   // chart colors come from the theme's CSS variables
     renderAll();
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     if (readPref("theme", null)) return;  // the viewer picked a theme; keep it
     applyTheme(systemTheme());
+    setBaseLayer();
     buildCharts();
     renderAll();
   });
