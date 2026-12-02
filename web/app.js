@@ -10,6 +10,7 @@ const OFFLINE_MS = 30 * 60_000;     // "delayed" until this much silence, then "
 const MAX_READINGS = 5000;
 const DEFAULT_CUTOFF = -70;
 const MIC_FAILED_DBFS = -119;       // the firmware reports -120 when the microphone could not be read
+const SPARK_HOURS = 1;             // the mini-charts on the left always show the last hour
 const LEVELS = ["Quiet", "Moderate", "Busy", "Very busy"];
 const LEVEL_BOUNDS = [0.25, 0.6, 0.85]; // percentile rank where each level starts
 
@@ -291,9 +292,9 @@ function historyText(hours) {
   return hours >= 36 ? `${Math.round(hours / 24)} days` : `${Math.round(hours)} hours`;
 }
 
-// Last 6 hours of "devices nearby", one line with a wash under it.
+// The last SPARK_HOURS of "devices nearby", one line with a wash under it.
 function drawSpark(canvas, readings) {
-  const from = Date.now() - 6 * 3_600_000;
+  const from = Date.now() - SPARK_HOURS * 3_600_000;
   const pts = readings.filter((r) => r.ts >= from)
     .map((r) => ({ x: r.ts, y: nearbyAt(r, state.cutoff) })).filter((p) => p.y != null);
   const dpr = window.devicePixelRatio || 1;
@@ -436,7 +437,8 @@ function renderMap() {
 function timeTicks(min, max) {
   const hours = (max - min) / 3_600_000;
   if (hours <= 3) {
-    const step = 30 * 60_000;  // half hours (whole-hour time zones line up with the epoch)
+    // quarter or half hours (whole-hour time zones line up with the epoch)
+    const step = (hours <= 1.5 ? 15 : 30) * 60_000;
     const ticks = [];
     for (let t = Math.ceil(min / step) * step; t <= max; t += step) ticks.push(t);
     return ticks;
