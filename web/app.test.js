@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const {
-  gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightedDevices, percentFull, busyness, busyValue, noise,
+  gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightAt, binCenter, weightedDevices, percentFull, busyness, busyValue, noise,
   liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
 } = require("./app.js");
 
@@ -96,6 +96,12 @@ test("weighting matches the backend's example", () => {
   // backend/tests/test_calibration.py checks the same numbers.
   assert.ok(Math.abs(weightedDevices(at([10, 10, 10]), CAL) - 12.8033) < 1e-3);
   assert.ok(Math.abs(percentFull(at([10, 10, 10]), CAL) - 45) < 0.01);
+});
+
+test("a device at the cutoff counts half, closer ones more", () => {
+  assert.strictEqual(weightAt(CAL.threshold, CAL), 0.5);
+  assert.ok(weightAt(-45, CAL) > 0.99 && weightAt(-85, CAL) < 0.01);
+  assert.deepStrictEqual([0, 1, 2].map((i) => binCenter([-60, -70], i)), [-57.5, -65, -72.5]);
 });
 
 test("percentages stay between 0 and 100", () => {

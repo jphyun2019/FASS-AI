@@ -100,6 +100,17 @@ function spanHours(readings) {
   return (readings[readings.length - 1].ts - readings[0].ts) / 3_600_000;
 }
 
+// How much one device at this signal strength counts, 0 to 1.
+function weightAt(rssi, cal) {
+  return 1 / (1 + Math.exp(-(rssi - cal.threshold) / cal.width_db));
+}
+
+// The signal strength a bin stands for. The two open-ended bins extend 2.5 dB.
+function binCenter(edges, i) {
+  if (i === 0) return edges[0] + 2.5;
+  return i === edges.length ? edges[i - 1] - 2.5 : (edges[i] + edges[i - 1]) / 2;
+}
+
 // A spot's devices weighted by its saved calibration: the nightly baseline is
 // subtracted bin by bin, then a device at RSSI r counts 1/(1+e^(-(r-T)/width)).
 // The same math as backend/src/common/calibration.py; keep the two in step.
@@ -110,10 +121,7 @@ function weightedDevices(reading, cal) {
   if (!Array.isArray(edges) || !Array.isArray(counts) || counts.length !== edges.length + 1) return null;
   if (String(edges) !== String(cal.edges)) return null;
   return counts.reduce((sum, count, i) => {
-    const center = i === 0 ? edges[0] + 2.5
-      : i === edges.length ? edges[i - 1] - 2.5 : (edges[i] + edges[i - 1]) / 2;
-    const weight = 1 / (1 + Math.exp(-(center - cal.threshold) / cal.width_db));
-    return sum + Math.max(0, count - cal.baseline[i]) * weight;
+    return sum + Math.max(0, count - cal.baseline[i]) * weightAt(binCenter(edges, i), cal);
   }, 0);
 }
 
@@ -234,6 +242,7 @@ const state = {
   loaded: false,
   detailOpen: false,
   binsCut: DEFAULT_CUTOFF,
+  binsCal: null,
 };
 const charts = {};
 let map = null;
@@ -879,10 +888,55 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
   });
 }
 
+// The spot's weighting curve over its signal bars: the left edge of the plot
+// means a device counts 0, the right edge that it counts fully, and the dot is
+// the cutoff, where it counts half.
+const weightCurve = {
+  id: "weightCurve",
+  afterDatasetsDraw(chart) {
+    const { cal, edges } = chart.weighting || {};
+    if (!cal || !edges || !edges.length) return;
+    const { ctx, chartArea, scales } = chart;
+    const centers = Array.from({ length: edges.length + 1 }, (_, i) => binCenter(edges, i));
+    // Rows sit at the bin centers; interpolate between them.
+    const yAt = (rssi) => {
+      let i = 0;
+      while (i < centers.length - 2 && rssi < centers[i + 1]) i++;
+      const a = scales.y.getPixelForValue(i), b = scales.y.getPixelForValue(i + 1);
+      return a + ((centers[i] - rssi) / (centers[i] - centers[i + 1])) * (b - a);
+    };
+    const xAt = (rssi) => chartArea.left + weightAt(rssi, cal) * chartArea.width;
+    const last = centers[centers.length - 1];
+    ctx.save();
+    ctx.strokeStyle = cssVar("--series-2");
+    ctx.lineWidth = 2;
+    ctx.lineJoin = ctx.lineCap = "round";
+    ctx.beginPath();
+    for (let r = centers[0]; r >= last; r -= 0.5) {
+      if (r === centers[0]) ctx.moveTo(xAt(r), yAt(r));
+      else ctx.lineTo(xAt(r), yAt(r));
+    }
+    ctx.stroke();
+    if (cal.threshold <= centers[0] && cal.threshold >= last) {
+      const x = xAt(cal.threshold), y = yAt(cal.threshold);
+      ctx.beginPath();
+      ctx.arc(x, y, 6, 0, Math.PI * 2);
+      ctx.fillStyle = cssVar("--paper");
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = cssVar("--series-2");
+      ctx.fill();
+    }
+    ctx.restore();
+  },
+};
+
 function binsChart() {
   const text = cssVar("--ink-2"), grid = cssVar("--grid");
   return new Chart($("#chart-bins"), {
     type: "bar",
+    plugins: [weightCurve],
     data: { labels: [], datasets: [{ label: "Devices", data: [], backgroundColor: [], borderRadius: 4, borderSkipped: "start", maxBarThickness: 12, barPercentage: 0.85, categoryPercentage: 1 }] },
     options: {
       indexAxis: "y",
@@ -899,6 +953,7 @@ function binsChart() {
             color: text, usePointStyle: true, pointStyle: "rectRounded", boxWidth: 10,
             generateLabels: () => [
               { text: `Nearby (about ${Math.round(state.binsCut)} or stronger)`, fillStyle: cssVar("--series-1"), strokeStyle: cssVar("--series-1"), pointStyle: "rectRounded", fontColor: text },
+              ...(state.binsCal ? [{ text: "Weight, 0 (left) to 1 (right)", fillStyle: cssVar("--series-2"), strokeStyle: cssVar("--series-2"), pointStyle: "line", lineWidth: 2, fontColor: text }] : []),
               { text: "Farther", fillStyle: cssVar("--far"), strokeStyle: cssVar("--far"), pointStyle: "rectRounded", fontColor: text },
             ],
           },
@@ -1067,6 +1122,8 @@ function renderDetail() {
   const cal = d.calibration;
   state.binsCut = cal && cal.status === "ready" ? cal.threshold : DEFAULT_CUTOFF;
   const cut = edges.filter((e) => e >= state.binsCut).length - 1;
+  state.binsCal = cal && cal.status === "ready" && String(cal.edges) === String(edges) ? cal : null;
+  charts.bins.weighting = { cal: state.binsCal, edges };
   charts.bins.data.labels = edges.length ? binLabels(edges) : [];
   charts.bins.data.datasets[0].data = counts;
   charts.bins.data.datasets[0].backgroundColor = counts.map((_, i) => cssVar(cut >= 0 && i <= cut ? "--series-1" : "--far"));
@@ -1438,7 +1495,7 @@ function start() {
 if (typeof document !== "undefined" && document.querySelector("#cards")) start();
 if (typeof module !== "undefined") {
   module.exports = {
-    gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightedDevices, percentFull, busyness, busyValue, noise,
+    gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightAt, binCenter, weightedDevices, percentFull, busyness, busyValue, noise,
     liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
   };
 }
