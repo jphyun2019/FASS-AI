@@ -513,8 +513,24 @@ function pinContent(d, lvl, count) {
 }
 
 // Space the floating panels take up, so "home" frames the spots in the clear part.
+function isPhone() {
+  return typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches;
+}
+
+// Phones: which bottom sheet is up ("charts", or the spot list when unset).
+function setSheet(name) {
+  if (name) document.documentElement.dataset.sheet = name;
+  else delete document.documentElement.dataset.sheet;
+}
+
 function mapPadding() {
-  if (innerWidth <= 760) return { top: 70, bottom: 40, left: 40, right: 40 };
+  if (isPhone()) {
+    // Frame the spots in the part of the map above the sheet.
+    // offsetHeight ignores the slide-in transform, so this is right mid-animation.
+    const sheet = document.documentElement.dataset.sheet === "charts" ? $("#detail") : $(".board");
+    const visible = Math.max(120, sheet.offsetHeight + 8);
+    return { top: 70, bottom: Math.min(visible + 30, innerHeight * 0.6), left: 40, right: 40 };
+  }
   const left = $(".board").getBoundingClientRect().right + 50;
   const right = innerWidth - $("#detail").getBoundingClientRect().left + 50;
   return { top: 100, bottom: 60, left, right };
@@ -612,6 +628,10 @@ function renderMap() {
     // Clicking the map itself (not a pin) pulls back to all spots.
     map.on("click", (event) => {
       if (event.originalEvent && event.originalEvent.target.closest(".pin")) return;
+      if (isPhone()) {
+        setSheet(null);
+        $(".board").classList.remove("expanded");
+      }
       showAll();
     });
   }
@@ -1180,7 +1200,10 @@ async function refresh() {
       const fromHash = decodeURIComponent(location.hash.replace(/^#spot=/, ""));
       const hashed = state.devices.some((d) => d.device_id === fromHash);
       state.selected = hashed ? fromHash : state.devices.length ? state.devices[0].device_id : null;
-      if (hashed) state.detailOpen = true;
+      if (hashed) {
+        state.detailOpen = true;
+        if (isPhone()) setSheet("charts");
+      }
     }
     await Promise.all(state.devices.map(loadReadings));
     state.loaded = true;
@@ -1196,13 +1219,13 @@ async function refresh() {
 async function selectSpot(deviceId) {
   state.selected = deviceId;
   state.detailOpen = true;
+  if (isPhone()) setSheet("charts");  // before fitting, so the spots land above the sheet
   fitSpots(true);  // any spot brings the map back to the view of all spots
   history.replaceState(null, "", `#spot=${encodeURIComponent(deviceId)}`);
   if (state.hours > BASELINE_H) await loadWeek(deviceId).catch(() => {});
   renderCards();
   renderDetail();
   renderMap();
-  if (innerWidth <= 760) $("#detail").scrollIntoView({ behavior: "smooth", block: "start" });
   renderRaw();
   $("#edit-device").value = deviceId;
   fillEditForm();
@@ -1252,6 +1275,21 @@ function start() {
   registerHoverMode();
   buildCharts();
   $("#back").addEventListener("click", showAll);
+  // Phones: the spot list sheet expands from its grip, and the charts have their own sheet.
+  $("#sheet-grip").addEventListener("click", () => {
+    const board = $(".board");
+    const open = board.classList.toggle("expanded");
+    $("#sheet-grip").setAttribute("aria-expanded", String(open));
+    $("#sheet-grip").setAttribute("aria-label", open ? "Show fewer spots" : "Show more spots");
+  });
+  $("#open-charts").addEventListener("click", () => {
+    if (state.detailOpen) showAll();
+    setSheet("charts");
+  });
+  $("#close-sheet").addEventListener("click", () => {
+    setSheet(null);
+    showAll();
+  });
   $("#locate").addEventListener("click", () => startLocation(true));
   $("#fullscreen").addEventListener("click", toggleFullscreen);
   document.addEventListener("fullscreenchange", syncFullscreen);

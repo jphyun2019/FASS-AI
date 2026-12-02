@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Spots</title>
   <meta name="description" content="How busy four Duke study spaces are right now, from Bluetooth and sound sensors.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -37,8 +37,14 @@
 
   <aside class="board glass" aria-labelledby="title">
     <header class="board-head">
-      <h1 id="title">Study Spots</h1>
-      <p id="status" class="asof" role="status">Loading…</p>
+      <button id="sheet-grip" type="button" class="grip" aria-label="Show more spots" aria-expanded="false"></button>
+      <div class="head-row">
+        <div>
+          <h1 id="title">Study Spots</h1>
+          <p id="status" class="asof" role="status">Loading…</p>
+        </div>
+        <button id="open-charts" type="button" class="pill-button">Charts</button>
+      </div>
     </header>
     <div id="cards" class="spots"></div>
     <footer class="board-foot">
@@ -57,6 +63,9 @@
       <button id="back" type="button" class="back" hidden>
         <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M12.5 4.5L7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
         All spots
+      </button>
+      <button id="close-sheet" type="button" class="close sheet-only" aria-label="Close charts">
+        <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
       </button>
       <div class="segmented range" role="group" aria-label="Time range">
         <button type="button" data-hours="1" aria-pressed="false">1 h</button>

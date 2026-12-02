@@ -276,16 +276,69 @@ pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); bor
   .board { width: 320px; }
   :root { --drawer-w: 410px; }
 }
-/* phones: map on top, then the board, then the charts; the page scrolls */
+/* phone-only pieces, hidden on wider screens */
+.grip, .pill-button, .sheet-only { display: none; }
+.head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+
+/* phones: a full-screen map with bottom sheets, like a maps app. The spot list
+   is a sheet that peeks and expands; the charts slide up in their own sheet. */
 @media (max-width: 760px) {
-  body { overflow: auto; }
-  .map { position: relative; height: 50vh; }
-  .tools { position: absolute; top: 12px; right: 12px; left: 12px; justify-content: flex-end; flex-wrap: wrap; }
-  #open-team { display: none; }
-  .maplibregl-ctrl-bottom-right { right: 12px; }
-  .board, .drawer { position: relative; inset: auto; width: auto; margin: -24px 10px 10px; z-index: 900; }
-  .drawer { margin-top: 0; overflow: visible; }
-  .board { overflow: visible; }
+  html, body { overscroll-behavior: none; }
+  body { overflow: hidden; }
+  .map { position: fixed; inset: 0; }
+  .glass { -webkit-backdrop-filter: blur(10px) saturate(160%); backdrop-filter: blur(10px) saturate(160%); }
+
+  .tools { top: calc(10px + env(safe-area-inset-top)); right: 10px; gap: 6px; }
+  #open-team, #fullscreen { display: none; }
+  .tool { height: 36px; }
+  .tool.round { width: 36px; }
+  .tools .segmented button { padding: 6px 11px; font-size: 12.5px; }
+  .maplibregl-ctrl-bottom-right { display: none; }  /* pinch to zoom instead */
+
+  .board {
+    top: auto; left: 8px; right: 8px; width: auto;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    height: var(--peek, 290px); border-radius: 24px;
+    transition: height 0.45s var(--spring), transform 0.45s var(--spring), opacity 0.3s;
+  }
+  .board.expanded { height: min(76dvh, 620px); }
+  .board-head { padding: 6px 18px 10px; position: relative; }
+  .board-head h1 { font-size: 20px; }
+  .grip {
+    display: block; width: 100%; height: 20px; border: 0; background: none; cursor: pointer; position: relative; margin-bottom: 2px;
+  }
+  .grip::before { content: ""; position: absolute; left: 50%; top: 8px; width: 38px; height: 5px; margin-left: -19px; border-radius: 3px; background: var(--fill-2); }
+  .pill-button {
+    display: inline-flex; align-items: center; border: 0; border-radius: 999px; padding: 7px 14px; cursor: pointer;
+    background: var(--thumb); color: var(--ink); font-size: 13.5px; font-weight: 500;
+    box-shadow: inset 0 1px 0 var(--glass-shine), 0 2px 8px rgba(0, 0, 0, 0.12);
+  }
+  .spots { padding: 0 8px 8px; }
+  .spot { padding: 8px 10px; grid-template-columns: 46px minmax(0, 1fr) 64px; }
+  .spot-count { width: 46px; height: 46px; font-size: 18px; border-radius: 14px; }
+  .spark { width: 64px; }
+  .board-foot { padding: 8px 18px 12px; }
+  .board:not(.expanded) .board-foot { display: none; }
+
+  .drawer {
+    top: auto; left: 8px; right: 8px; width: auto; z-index: 950;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    max-height: min(80dvh, 720px); border-radius: 24px; padding: 12px 16px 20px;
+    transform: translateY(calc(100% + 24px)); opacity: 0; pointer-events: none;
+    transition: transform 0.5s var(--spring), opacity 0.25s;
+  }
+  [data-sheet="charts"] .drawer { transform: none; opacity: 1; pointer-events: auto; }
+  [data-sheet="charts"] .board { transform: translateY(16px) scale(0.97); opacity: 0; pointer-events: none; }
+  .drawer-bar { flex-wrap: wrap; row-gap: 10px; }
+  .sheet-only { display: grid; margin-left: auto; }
+  .back[hidden] + .sheet-only { margin-left: auto; }
+  .drawer .range { order: 3; width: 100%; justify-content: space-between; margin-left: 0 !important; }
+  .drawer .range button { flex: 1; padding: 6px 0; }
+  .chart { height: 150px; }
+  .chart.tall { height: 200px; }
+  .stats dd { font-size: 16px; }
+
+  .team { width: calc(100vw - 16px); max-height: calc(100dvh - 24px); padding: 18px 16px 22px; }
   .team-columns { grid-template-columns: minmax(0, 1fr); }
 }
 
