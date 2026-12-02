@@ -926,6 +926,7 @@ const SOUND = [
 
 function buildCharts() {
   for (const c of Object.values(charts)) c.destroy();
+  charts.busy = lineChart("#chart-busy", []);  // filled in by renderDetail, in the spot's color
   charts.bands = lineChart("#chart-bands", BANDS, { alpha: 0.22 });
   charts.sound = lineChart("#chart-sound", SOUND, { zero: false, fill: "start", alpha: 0.14 });
   charts.bins = binsChart();
@@ -1044,10 +1045,18 @@ function renderDetail() {
   const from = Date.now() - state.hours * 3_600_000;
   const shown = validOf(source).filter((r) => r.ts >= from);
   const gap = 3 * (latest.interval_s || 120) * 1000;
-  for (const c of [charts.bands, charts.sound]) {
+  for (const c of [charts.busy, charts.bands, charts.sound]) {
     c.options.scales.x.min = from;
     c.options.scales.x.max = Date.now();
   }
+  // A spot that is not calibrated yet has no busyness to draw.
+  const calibrated = Boolean(d.calibration && d.calibration.status === "ready");
+  $("#busy-block").hidden = !calibrated;
+  charts.busy.data.datasets = calibrated ? [compareDataset(d, state.devices.indexOf(d),
+    comparePoints(d, from, (r) => percentFull(r, d.calibration)),
+    { fill: "origin", alpha: 0.16, label: "Busyness (%)", unlabeled: true })] : [];
+  charts.busy.options.scales.y.max = 100;
+  charts.busy.update();
   fillSeries(charts.bands, BANDS, shown, gap);
   // A failed mic reads -120 dBFS; leave it out rather than plot silence.
   fillSeries(charts.sound, SOUND, shown.map((r) => (r.sound && r.sound.avg_dbfs > MIC_FAILED_DBFS ? r : { ...r, sound: {} })), gap);
