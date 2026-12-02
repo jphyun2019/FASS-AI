@@ -494,7 +494,7 @@ const directLabels = {
     const ends = [];
     chart.data.datasets.forEach((ds, i) => {
       const meta = chart.getDatasetMeta(i);
-      if (meta.hidden) return;
+      if (meta.hidden || ds.unlabeled) return;
       for (let j = meta.data.length - 1; j >= 0; j--) {
         const point = meta.data[j], raw = ds.data[j];
         if (raw && raw.y != null && !point.skip && Number.isFinite(point.y)) {
@@ -668,8 +668,7 @@ function buildCharts() {
   // All spots: one dataset per spot, filled in by renderCompare.
   // One shared legend (#cmp-legend) names the spots for all three.
   charts.cmpNear = lineChart("#chart-cmp-near", [], { alpha: 0.10, mode: "eachNearestX" });
-  charts.cmpAvg = lineChart("#chart-cmp-avg", [], { zero: false, fill: false, mode: "eachNearestX" });
-  charts.cmpBg = lineChart("#chart-cmp-bg", [], { zero: false, fill: false, mode: "eachNearestX" });
+  charts.cmpSound = lineChart("#chart-cmp-sound", [], { zero: false, fill: false, mode: "eachNearestX" });
 }
 
 // The spots wake on their own schedules; snapping times to the interval grid
@@ -679,17 +678,18 @@ function snapTs(ts, intervalS = 120) {
   return Math.round(ts / step) * step;
 }
 
-function compareDataset(d, index, value, { fill, alpha, digits = 0 }) {
+function compareDataset(d, index, value, { fill, alpha, digits = 0, label, unlabeled = false, width = 2, lineAlpha = 1 }) {
   const color = cssVar(spotColor(index));
   return {
-    label: placeName(d),
-    shortLabel: shortName(d),
+    label: label || placeName(d),
+    shortLabel: unlabeled ? null : shortName(d),
+    unlabeled,
     digits,
     order: index,
-    borderColor: color,
+    borderColor: lineAlpha < 1 ? withAlpha(color, lineAlpha) : color,
     backgroundColor: withAlpha(color, alpha),
     fill,
-    borderWidth: 2,
+    borderWidth: width,
     cubicInterpolationMode: "monotone",
     tension: 0.35,
     pointRadius: 0,
@@ -703,26 +703,36 @@ function compareDataset(d, index, value, { fill, alpha, digits = 0 }) {
   };
 }
 
+// One spot's points for a comparison chart, on the shared time grid.
+function comparePoints(d, from, value) {
+  const source = state.hours > BASELINE_H ? state.week[d.device_id] || [] : state.readings[d.device_id] || [];
+  const interval = (d.latest && d.latest.interval_s) || 120;
+  const pts = validOf(source).filter((r) => r.ts >= from).map((r) => {
+    const y = value(r);
+    // -120 dBFS is a failed microphone, not silence.
+    return { x: snapTs(r.ts, interval), y: typeof y === "number" && y > MIC_FAILED_DBFS ? y : null };
+  });
+  return withBreaks(pts, 3 * interval * 1000);
+}
+
 function renderCompare() {
   $("#cmp-legend").replaceChildren(...state.devices.map((d, i) =>
     el("li", {}, [el("span", { class: "who", style: `background: var(${spotColor(i)})` }), placeName(d)])));
   const from = Date.now() - state.hours * 3_600_000;
-  const specs = [
-    [charts.cmpNear, (r) => nearbyAt(r, state.cutoff), { fill: "origin", alpha: 0.10 }],
-    [charts.cmpAvg, (r) => r.sound && r.sound.avg_dbfs, { fill: false, alpha: 0, digits: 1 }],
-    [charts.cmpBg, (r) => r.sound && r.sound.background_dbfs, { fill: false, alpha: 0, digits: 1 }],
-  ];
-  for (const [chart, value, opts] of specs) {
-    chart.data.datasets = state.devices.map((d, index) => {
-      const source = state.hours > BASELINE_H ? state.week[d.device_id] || [] : state.readings[d.device_id] || [];
-      const interval = (d.latest && d.latest.interval_s) || 120;
-      const pts = validOf(source).filter((r) => r.ts >= from).map((r) => {
-        const y = value(r);
-        // -120 dBFS is a failed microphone, not silence.
-        return { x: snapTs(r.ts, interval), y: typeof y === "number" && y > MIC_FAILED_DBFS ? y : null };
-      });
-      return compareDataset(d, index, withBreaks(pts, 3 * interval * 1000), opts);
-    });
+
+  charts.cmpNear.data.datasets = state.devices.map((d, i) =>
+    compareDataset(d, i, comparePoints(d, from, (r) => nearbyAt(r, state.cutoff)), { fill: "origin", alpha: 0.10 }));
+
+  // Sound: per spot, a translucent band from background up to average. The
+  // average line fills down to the spot's background line (the next dataset).
+  charts.cmpSound.data.datasets = state.devices.flatMap((d, i) => [
+    compareDataset(d, i, comparePoints(d, from, (r) => r.sound && r.sound.avg_dbfs),
+      { fill: "+1", alpha: 0.18, digits: 1, label: `${placeName(d)}, average` }),
+    compareDataset(d, i, comparePoints(d, from, (r) => r.sound && r.sound.background_dbfs),
+      { fill: false, alpha: 0, digits: 1, label: `${placeName(d)}, background`, unlabeled: true, width: 1, lineAlpha: 0.5 }),
+  ]);
+
+  for (const chart of [charts.cmpNear, charts.cmpSound]) {
     chart.options.scales.x.min = from;
     chart.options.scales.x.max = Date.now();
     chart.update();
