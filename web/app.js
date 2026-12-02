@@ -125,6 +125,18 @@ function weightedDevices(reading, cal) {
   }, 0);
 }
 
+// The signal bars: each bin with the baseline removed, split into the part that
+// counts toward busyness and the rest. Without a cutoff everything is one part.
+function binSplit(ble, cal) {
+  const edges = (ble && ble.rssi_edges) || [], counts = (ble && ble.rssi_counts) || [];
+  const matches = Boolean(cal && cal.edges && String(cal.edges) === String(edges));
+  const baselineRemoved = Boolean(matches && cal.baseline);
+  const weighted = matches && cal.status === "ready";
+  const net = counts.map((c, i) => Math.max(0, c - (baselineRemoved ? cal.baseline[i] : 0)));
+  const counted = net.map((n, i) => (weighted ? n * weightAt(binCenter(edges, i), cal) : n));
+  return { counted, rest: net.map((n, i) => n - counted[i]), weighted, baselineRemoved };
+}
+
 // How full the spot is, 0 to 100% of capacity. Its busiest time so far is taken
 // as percent_at_max (90) of capacity; a moment above it can go up to 100.
 function percentFull(reading, cal) {
@@ -241,7 +253,6 @@ const state = {
   cutoff: DEFAULT_CUTOFF,
   loaded: false,
   detailOpen: false,
-  binsCut: DEFAULT_CUTOFF,
   binsCal: null,
 };
 const charts = {};
@@ -937,14 +948,20 @@ function binsChart() {
   return new Chart($("#chart-bins"), {
     type: "bar",
     plugins: [weightCurve],
-    data: { labels: [], datasets: [{ label: "Devices", data: [], backgroundColor: [], borderRadius: 4, borderSkipped: "start", maxBarThickness: 12, barPercentage: 0.85, categoryPercentage: 1 }] },
+    data: {
+      labels: [],
+      datasets: ["--series-1", "--far"].map((color) => ({
+        data: [], backgroundColor: cssVar(color), borderRadius: 3, borderSkipped: "start",
+        maxBarThickness: 12, barPercentage: 0.85, categoryPercentage: 1,
+      })),
+    },
     options: {
       indexAxis: "y",
       animation: false,
       maintainAspectRatio: false,
       scales: {
-        x: { beginAtZero: true, grid: { color: grid, drawTicks: false }, border: { display: false }, ticks: { color: text, maxTicksLimit: 5, precision: 0 } },
-        y: { grid: { display: false }, border: { color: cssVar("--axis") }, ticks: { color: text, font: { size: 11 }, autoSkip: false } },
+        x: { stacked: true, beginAtZero: true, grid: { color: grid, drawTicks: false }, border: { display: false }, ticks: { color: text, maxTicksLimit: 5, precision: 0 } },
+        y: { stacked: true, grid: { display: false }, border: { color: cssVar("--axis") }, ticks: { color: text, font: { size: 11 }, autoSkip: false } },
       },
       plugins: {
         legend: {
@@ -952,14 +969,26 @@ function binsChart() {
           labels: {
             color: text, usePointStyle: true, pointStyle: "rectRounded", boxWidth: 10,
             generateLabels: () => [
-              { text: `Nearby (about ${Math.round(state.binsCut)} or stronger)`, fillStyle: cssVar("--series-1"), strokeStyle: cssVar("--series-1"), pointStyle: "rectRounded", fontColor: text },
-              ...(state.binsCal ? [{ text: "Weight, 0 (left) to 1 (right)", fillStyle: cssVar("--series-2"), strokeStyle: cssVar("--series-2"), pointStyle: "line", lineWidth: 2, fontColor: text }] : []),
-              { text: "Farther", fillStyle: cssVar("--far"), strokeStyle: cssVar("--far"), pointStyle: "rectRounded", fontColor: text },
+              { text: state.binsCal ? "Counted" : "Devices", fillStyle: cssVar("--series-1"), strokeStyle: cssVar("--series-1"), pointStyle: "rectRounded", fontColor: text },
+              ...(state.binsCal ? [
+                { text: "Not counted", fillStyle: cssVar("--far"), strokeStyle: cssVar("--far"), pointStyle: "rectRounded", fontColor: text },
+                { text: "Weight, 0 (left) to 1 (right)", fillStyle: cssVar("--series-2"), strokeStyle: cssVar("--series-2"), pointStyle: "line", lineWidth: 2, fontColor: text },
+              ] : []),
             ],
           },
           onClick: () => {},
         },
-        tooltip: { callbacks: { title: (items) => `${items[0].label} dBm`, label: (item) => `${item.parsed.x} devices` } },
+        tooltip: {
+          mode: "index",
+          filter: (item) => item.datasetIndex === 0,
+          callbacks: {
+            title: (items) => `${items[0].label} dBm`,
+            label: (item) => {
+              const counted = item.parsed.x, all = counted + (item.chart.data.datasets[1].data[item.dataIndex] || 0);
+              return state.binsCal ? `${fmt(counted, 1)} counted of ${fmt(all, 1)}` : `${fmt(all, 1)} devices`;
+            },
+          },
+        },
       },
     },
   });
@@ -1118,15 +1147,14 @@ function renderDetail() {
 
   const ble = latest.ble || {};
   const edges = Array.isArray(ble.rssi_edges) ? ble.rssi_edges : [];
-  const counts = Array.isArray(ble.rssi_counts) ? ble.rssi_counts : [];
   const cal = d.calibration;
-  state.binsCut = cal && cal.status === "ready" ? cal.threshold : DEFAULT_CUTOFF;
-  const cut = edges.filter((e) => e >= state.binsCut).length - 1;
-  state.binsCal = cal && cal.status === "ready" && String(cal.edges) === String(edges) ? cal : null;
+  const split = binSplit(ble, cal);
+  state.binsCal = split.weighted ? cal : null;
   charts.bins.weighting = { cal: state.binsCal, edges };
   charts.bins.data.labels = edges.length ? binLabels(edges) : [];
-  charts.bins.data.datasets[0].data = counts;
-  charts.bins.data.datasets[0].backgroundColor = counts.map((_, i) => cssVar(cut >= 0 && i <= cut ? "--series-1" : "--far"));
+  charts.bins.data.datasets[0].data = split.counted;
+  charts.bins.data.datasets[1].data = split.rest;
+  $("#bins-hint").hidden = !split.baselineRemoved;
   charts.bins.update();
 
 }
@@ -1495,7 +1523,7 @@ function start() {
 if (typeof document !== "undefined" && document.querySelector("#cards")) start();
 if (typeof module !== "undefined") {
   module.exports = {
-    gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightAt, binCenter, weightedDevices, percentFull, busyness, busyValue, noise,
+    gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightAt, binCenter, binSplit, weightedDevices, percentFull, busyness, busyValue, noise,
     liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
   };
 }

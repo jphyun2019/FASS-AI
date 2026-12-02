@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const {
-  gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightAt, binCenter, weightedDevices, percentFull, busyness, busyValue, noise,
+  gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightAt, binCenter, binSplit, weightedDevices, percentFull, busyness, busyValue, noise,
   liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
 } = require("./app.js");
 
@@ -102,6 +102,19 @@ test("a device at the cutoff counts half, closer ones more", () => {
   assert.strictEqual(weightAt(CAL.threshold, CAL), 0.5);
   assert.ok(weightAt(-45, CAL) > 0.99 && weightAt(-85, CAL) < 0.01);
   assert.deepStrictEqual([0, 1, 2].map((i) => binCenter([-60, -70], i)), [-57.5, -65, -72.5]);
+});
+
+test("the signal bars split into what counts and what does not", () => {
+  const reading = at([10, 10, 10]);
+  const split = binSplit(reading.ble, CAL);
+  const total = (xs) => xs.reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(total(split.counted) - weightedDevices(reading, CAL)) < 1e-9);  // blue adds up to busyness
+  assert.deepStrictEqual(split.counted.map((c, i) => Math.round(c + split.rest[i])), [9, 10, 0]);  // baseline removed
+  const plain = binSplit(reading.ble, undefined);
+  assert.deepStrictEqual([plain.counted, plain.rest, plain.weighted], [[10, 10, 10], [0, 0, 0], false]);
+  const waiting = binSplit(reading.ble, { status: "needs_max", edges: [-60, -70], baseline: [1, 0, 12] });
+  assert.deepStrictEqual([waiting.counted, waiting.weighted, waiting.baselineRemoved], [[9, 10, 0], false, true]);
+  assert.deepStrictEqual(binSplit(undefined, CAL).counted, []);
 });
 
 test("percentages stay between 0 and 100", () => {
