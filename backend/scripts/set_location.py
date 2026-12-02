@@ -36,13 +36,13 @@ def main():
         sys.exit("need --url (or API_URL) and the ADMIN_API_KEY environment variable")
 
     fields = {k: getattr(args, k) for k in ("location", "building", "lat", "lon", "notes", "max_people", "max_percent")}
-    if args.max_percent == 0:
-        fields["max_percent"] = None  # back to the default
     if args.exclude:
         fields["exclude"] = [
             {"from": int(datetime.fromisoformat(a).timestamp() * 1000),
              "to": int(datetime.fromisoformat(b).timestamp() * 1000)} for a, b in args.exclude]
     fields = {k: v for k, v in fields.items() if v is not None}
+    if args.max_percent == 0:
+        fields["max_percent"] = None  # back to the default
     if not fields:
         sys.exit("nothing to set; pass at least one of --location --building --lat --lon --notes --max-people --max-percent --exclude")
 
