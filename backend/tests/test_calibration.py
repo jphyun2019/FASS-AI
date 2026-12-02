@@ -125,13 +125,25 @@ def percent(result, bins):
     return devices / result["devices_at_max"] * result["percent_at_max"]
 
 
-def test_going_over_100_refits_the_cutoff_to_95():
+def test_the_max_is_the_busiest_close_devices_not_the_most_devices():
     result = cal.calibrate(over_day((2026, 12, 3)), 30)
-    assert result["peak"]["bins"] == [31, 40, 52]  # still the max by total devices
-    assert result["over"]["bins"] == [90, 0, 12]
+    assert result["peak"]["bins"] == [90, 0, 12]   # 102 devices, but mostly close
+    assert percent(result, [90, 0, 12]) == pytest.approx(90, abs=0.05)
+    assert percent(result, [31, 40, 52]) < 90      # 123 devices, fewer of them close
+    assert "over" not in result
+    # It is the strictest of the cutoffs each window would need on its own.
+    alone = [cal.solve_threshold(cal.net_bins(w[0], result["baseline"]), EDGES, 54)
+             for w in cal.windows(cal.usable(over_day((2026, 12, 3))), cal.PEAK_WINDOW_S)]
+    assert result["threshold"] == pytest.approx(max(t for t in alone if t is not None), abs=0.01)
+
+
+def test_a_held_max_going_over_100_refits_the_cutoff_to_95():
+    held = cal.calibrate(day((2026, 12, 3)), 30, max_percent=90)
+    result = cal.calibrate(over_day((2026, 12, 4)), 30, previous=held, max_percent=90)
+    assert result["peak"]["bins"] == [31, 40, 52] and result["over"]["bins"] == [90, 0, 12]
     assert percent(result, [90, 0, 12]) == pytest.approx(95, abs=0.05)
-    assert percent(result, [31, 40, 52]) < 90      # a stricter cutoff lowers everything else
-    assert result["threshold"] > cal.calibrate(day((2026, 12, 3)), 30)["threshold"]
+    assert percent(result, [31, 40, 52]) < 90
+    assert result["threshold"] > held["threshold"]
 
 
 def test_staying_under_100_leaves_the_max_at_90():
@@ -140,10 +152,11 @@ def test_staying_under_100_leaves_the_max_at_90():
 
 
 def test_the_over_100_fix_outlives_the_history_until_excluded():
-    old = cal.calibrate(over_day((2026, 12, 3)), 30)
-    later = cal.calibrate(day((2026, 12, 20)), 30, previous=old)
+    held = cal.calibrate(day((2026, 12, 2)), 30, max_percent=90)
+    old = cal.calibrate(over_day((2026, 12, 3)), 30, previous=held, max_percent=90)
+    later = cal.calibrate(day((2026, 12, 20)), 30, previous=old, max_percent=90)
     assert later["over"] == old["over"] and later["threshold"] == pytest.approx(old["threshold"], abs=0.01)
-    dropped = cal.calibrate(day((2026, 12, 20)), 30, [{"from": 0, "to": local(2026, 12, 4, 0)}], old)
+    dropped = cal.calibrate(day((2026, 12, 20)), 30, [{"from": 0, "to": local(2026, 12, 4, 0)}], old, 90)
     assert "over" not in dropped
 
 

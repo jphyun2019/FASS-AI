@@ -2,15 +2,16 @@
 
 1. Baseline: the spot's quietest hour each night, as a whole distribution over
    the signal bins, averaged over recent nights. Subtract it bin by bin.
-2. Max: the 20 minutes with the most devices left after that.
-3. Fit the soft cutoff T to the max. A device at RSSI r counts
+2. Max and cutoff together. A device at RSSI r counts
    1 / (1 + exp(-(r - T) / WIDTH_DB)), so close devices count about 1, far
-   ones about 0, and only devices near T are in between. T is where the max
-   weighs 90% of capacity: max_people * 2 devices * 0.9. It is saved until a
-   new max replaces it.
-4. If any 20 minutes would then read over 100%, T is raised until the busiest
-   reads PERCENT_WHEN_OVER. That window is kept, so the fix outlives the history.
-5. Busyness is the weighted devices now over full capacity.
+   ones about 0, and only devices near T are in between. Each 20 minutes alone
+   has one T at which it weighs 90% of capacity (max_people * 2 devices * 0.9).
+   The strictest of those is T, and its 20 minutes is the max: raising T lowers
+   every window, so nothing else can read above it.
+3. A held max (max_percent) can be passed. If any 20 minutes would then read
+   over 100%, T is raised until the busiest reads PERCENT_WHEN_OVER. That window
+   is kept, so the fix outlives the history.
+4. Busyness is the weighted devices now over full capacity.
 
 web/app.js holds the same weighting (weightedDevices); keep the two in step.
 """
@@ -115,28 +116,66 @@ def solve_threshold(net, edges, target):
     return (low + high) / 2
 
 
+def solve_threshold(net, edges, target):
+    """T at which this distribution weighs `target` devices; None if it has too few."""
+    if sum(net) <= target:
+        return None
+    low, high = -160.0, 0.0  # weighted() falls as T rises
+    for _ in range(60):
+        mid = (low + high) / 2
+        if weighted(net, weights(edges, mid)) > target:
+            low = mid
+        else:
+            high = mid
+    return (low + high) / 2
+
+
 def find_max(candidates, base):
     """(net bins, window) of the window with the most devices once the baseline is subtracted."""
     return max(((net_bins(c[0], base), c) for c in candidates), key=lambda x: sum(x[0]), default=(None, None))
 
 
-def refit_over_full(threshold, candidates, base, edges, full):
-    """(T, window): T raised so no candidate reads over 100%, the busiest then
-    reading PERCENT_WHEN_OVER; (T unchanged, None) if none was over."""
-    nets = [(net_bins(c[0], base), c) for c in candidates]
+def _nets(candidates, base):
+    return [(net_bins(c[0], base), c) for c in candidates]
 
-    def busiest(t):
-        w = weights(edges, t)
-        return max(((weighted(net, w), net, c) for net, c in nets), key=lambda x: x[0])
 
-    if busiest(threshold)[0] <= full:
-        return threshold, None
-    goal, window = full * PERCENT_WHEN_OVER / 100, None
-    while True:  # each pass raises T to fix the busiest window, until none is above the goal
-        devices, net, candidate = busiest(threshold)
+def _busiest(nets, edges, threshold):
+    """(devices, net bins, window) weighing the most at this cutoff."""
+    w = weights(edges, threshold)
+    return max(((weighted(net, w), net, c) for net, c in nets), key=lambda x: x[0])
+
+
+def _tighten(threshold, window, nets, edges, goal):
+    """Raise T, one busiest window at a time, until none weighs more than goal."""
+    while True:
+        devices, net, busiest = _busiest(nets, edges, threshold)
         if devices <= goal * (1 + 1e-6):
             return threshold, window
-        threshold, window = solve_threshold(net, edges, goal), candidate
+        threshold, window = solve_threshold(net, edges, goal), busiest
+
+
+def solve_max(candidates, base, edges, target):
+    """(T, window): the max and the cutoff together. Each window alone has one
+    cutoff at which it weighs `target`; the strictest of those is T, and its
+    window is the max. Every other window then weighs `target` or less."""
+    if not candidates:
+        return None, None
+    nets = _nets(candidates, base)
+    net, window = max(nets, key=lambda x: sum(x[0]))
+    threshold = solve_threshold(net, edges, target)
+    if threshold is None:  # the window with the most devices has too few, so all do
+        return None, None
+    return _tighten(threshold, window, nets, edges, target)
+
+
+def refit_over_full(threshold, candidates, base, edges, full):
+    """(T, window): T raised so no candidate reads over 100%, the busiest then
+    reading PERCENT_WHEN_OVER; (T unchanged, None) if none was over. Only a held
+    max can let a window go over: otherwise the max is already the busiest."""
+    nets = _nets(candidates, base)
+    if _busiest(nets, edges, threshold)[0] <= full:
+        return threshold, None
+    return _tighten(threshold, None, nets, edges, full * PERCENT_WHEN_OVER / 100)
 
 
 def _stored(window):
@@ -171,8 +210,7 @@ def calibrate(readings, max_people, exclude=(), previous=None, max_percent=None)
                 held = candidates[-1]
     target = max_people * DEVICES_PER_PERSON * percent_at_max / 100
     # Solve on the rounded baseline that is stored, so the site agrees exactly.
-    net, window = find_max([held] if held else candidates, result["baseline"])
-    threshold = solve_threshold(net, edges, target) if net else None
+    threshold, window = solve_max([held] if held else candidates, result["baseline"], edges, target)
     result.update(max_people=max_people, devices_at_max=round(target, 3), percent_at_max=percent_at_max, width_db=WIDTH_DB)
     if threshold is None or threshold < MIN_THRESHOLD:
         result["status"] = "needs_max"
