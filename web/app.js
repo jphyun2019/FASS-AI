@@ -4,7 +4,7 @@ const API_BASE = "https://ahkyaf9fl7.execute-api.us-east-1.amazonaws.com";
 const REFRESH_MS = 60_000;
 const BASELINE_H = 48;              // history kept for every spot: busyness, health, 6 h and 24 h charts
 const OVERLAP_MS = 20 * 60_000;     // each refresh refetches this much, so late buffered readings are caught
-const MIN_HISTORY_H = 3;            // below this, busyness says "Learning"
+const MIN_HISTORY_H = 3;            // below this, noise says "Learning"
 const SMOOTH_N = 3;                 // the current value is the median of the last few readings
 const OFFLINE_MS = 30 * 60_000;     // "delayed" until this much silence, then "offline"
 const MAX_READINGS = 5000;
@@ -12,7 +12,7 @@ const DEFAULT_CUTOFF = -70;
 const MIC_FAILED_DBFS = -119;       // the firmware reports -120 when the microphone could not be read
 const SPARK_HOURS = 1;             // the mini-charts on the left always show the last hour
 const LEVELS = ["Quiet", "Moderate", "Busy", "Very busy"];
-const LEVEL_BOUNDS = [0.25, 0.6, 0.85]; // percentile rank where each level starts
+const LEVEL_BOUNDS = [25, 50, 75];  // busyness percent where each level starts
 
 // ---------- pure helpers (tested by web/app.test.js) ----------
 
@@ -100,17 +100,50 @@ function spanHours(readings) {
   return (readings[readings.length - 1].ts - readings[0].ts) / 3_600_000;
 }
 
-// How busy a spot is now, relative to its own history. `readings` are valid
-// readings sorted by ts.
-function busyness(readings, cutoff) {
-  const values = readings.map((r) => nearbyAt(r, cutoff)).filter((v) => v != null);
-  const current = median(values.slice(-SMOOTH_N));
-  const hours = spanHours(readings);
-  if (current == null) return { level: 0, label: "No data", current: null, hours };
-  if (hours < MIN_HISTORY_H) return { level: 0, label: "Learning", current, hours, learning: true };
-  const rank = percentRank(current, values);
-  const index = LEVEL_BOUNDS.filter((b) => rank >= b).length;
-  return { level: index + 1, label: LEVELS[index], current, rank, hours };
+// A spot's devices weighted by its saved calibration: the nightly baseline is
+// subtracted bin by bin, then a device at RSSI r counts 1/(1+e^(-(r-T)/width)).
+// The same math as backend/src/common/calibration.py; keep the two in step.
+function weightedDevices(reading, cal) {
+  const ble = reading && reading.ble;
+  if (!ble || !cal || cal.status !== "ready") return null;
+  const edges = ble.rssi_edges, counts = ble.rssi_counts;
+  if (!Array.isArray(edges) || !Array.isArray(counts) || counts.length !== edges.length + 1) return null;
+  if (String(edges) !== String(cal.edges)) return null;
+  return counts.reduce((sum, count, i) => {
+    const center = i === 0 ? edges[0] + 2.5
+      : i === edges.length ? edges[i - 1] - 2.5 : (edges[i] + edges[i - 1]) / 2;
+    const weight = 1 / (1 + Math.exp(-(center - cal.threshold) / cal.width_db));
+    return sum + Math.max(0, count - cal.baseline[i]) * weight;
+  }, 0);
+}
+
+// How full the spot is, 0 to 100% of capacity. Its busiest time so far is taken
+// as percent_at_max (90) of capacity; a moment above it can go up to 100.
+function percentFull(reading, cal) {
+  const devices = weightedDevices(reading, cal);
+  return devices == null ? null : Math.min(100, (devices / cal.devices_at_max) * cal.percent_at_max);
+}
+
+// How busy a spot is now. `readings` are valid readings sorted by ts. A spot
+// that is not calibrated yet shows its device count and no percentage.
+function busyness(readings, cal) {
+  const recent = readings.slice(-SMOOTH_N);
+  if (!recent.length) return { level: 0, label: "No data", current: null, percent: null };
+  const percent = median(recent.map((r) => percentFull(r, cal)).filter((v) => v != null));
+  if (percent == null) {
+    const count = median(recent.map((r) => nearbyAt(r, DEFAULT_CUTOFF)).filter((v) => v != null));
+    return { level: 0, label: "Not calibrated", current: count, percent: null };
+  }
+  const index = LEVEL_BOUNDS.filter((b) => percent >= b).length;
+  const current = median(recent.map((r) => weightedDevices(r, cal)).filter((v) => v != null));
+  return { level: index + 1, label: LEVELS[index], current, percent };
+}
+
+// What a spot's tile and pin show: its percentage, or a count until it has one.
+// An offline spot shows neither, since its last number is out of date.
+function busyValue(busy, live) {
+  if (live === "offline") return "–";
+  return busy.percent == null ? fmt(busy.current) : `${Math.round(busy.percent)}%`;
 }
 
 // Sound now versus this spot's history. -120 dBFS means the mic failed.
@@ -200,6 +233,7 @@ const state = {
   cutoff: DEFAULT_CUTOFF,
   loaded: false,
   detailOpen: false,
+  binsCut: DEFAULT_CUTOFF,
 };
 const charts = {};
 let map = null;
@@ -254,7 +288,7 @@ function spotInfo(d) {
   const latest = d.latest || {};
   return {
     readings,
-    busy: busyness(readings, state.cutoff),
+    busy: busyness(readings, d.calibration),
     sound: noise(readings),
     live: liveness(d.last_seen, latest.interval_s),
   };
@@ -272,15 +306,8 @@ function spotColor(index) {
   return index < 4 ? `--series-${index + 1}` : "--far";
 }
 
-// The board's subtitle; says so when this browser uses a non-default cutoff.
-function subtitle() {
-  return state.cutoff === DEFAULT_CUTOFF
-    ? "Devices nearby right now"
-    : `Devices at ${state.cutoff} dBm or stronger (cutoff changed in Team tools)`;
-}
-
 function renderCards() {
-  if (state.loaded && !$("#status").classList.contains("error")) $("#status").textContent = subtitle();
+  if (state.loaded && !$("#status").classList.contains("error")) $("#status").textContent = "Busyness right now";
   const box = $("#cards");
   box.replaceChildren();
   if (!state.devices.length) {
@@ -298,10 +325,10 @@ function renderCards() {
 
     const row = el("button", {
       type: "button", class: "spot", "aria-pressed": String(state.detailOpen && d.device_id === state.selected),
-      "aria-label": `${placeName(d)}${d.building ? `, ${d.building}` : ""}: ${lvl.text}, ${fmt(info.busy.current)} devices nearby`,
+      "aria-label": `${placeName(d)}${d.building ? `, ${d.building}` : ""}: ${lvl.text}, ${info.busy.percent == null ? `${fmt(info.busy.current)} devices nearby` : busyValue(info.busy, info.live)}`,
       onclick: () => selectSpot(d.device_id),
     }, [
-      el("span", { class: `spot-count lvl-${lvl.level}`, text: fmt(info.busy.current) }),
+      el("span", { class: `spot-count lvl-${lvl.level}`, text: busyValue(info.busy, info.live) }),
       el("span", { class: "spot-main" }, [
         el("span", { class: "spot-name" }, [
           el("span", { class: "who", style: `background: var(${spotColor(index)})` }), placeName(d),
@@ -312,19 +339,16 @@ function renderCards() {
       spark,
     ]);
     box.append(row);
-    drawSpark(spark, info.readings);
+    drawSpark(spark, info.readings, d.calibration);
   });
 }
 
-function historyText(hours) {
-  return hours >= 36 ? `${Math.round(hours / 24)} days` : `${Math.round(hours)} hours`;
-}
-
-// The last SPARK_HOURS of "devices nearby", one line with a wash under it.
-function drawSpark(canvas, readings) {
+// The last SPARK_HOURS of busyness (or of devices nearby, before a spot is
+// calibrated), one line with a wash under it.
+function drawSpark(canvas, readings, cal) {
   const from = Date.now() - SPARK_HOURS * 3_600_000;
   const pts = readings.filter((r) => r.ts >= from)
-    .map((r) => ({ x: r.ts, y: nearbyAt(r, state.cutoff) })).filter((p) => p.y != null);
+    .map((r) => ({ x: r.ts, y: percentFull(r, cal) ?? nearbyAt(r, DEFAULT_CUTOFF) })).filter((p) => p.y != null);
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth || 200, h = canvas.clientHeight || 36;
   canvas.width = Math.round(w * dpr);
@@ -338,7 +362,8 @@ function drawSpark(canvas, readings) {
   ctx.lineTo(w, h - 0.5);
   ctx.stroke();
   if (pts.length < 2) return;
-  const maxY = Math.max(1, ...pts.map((p) => p.y));
+  const ready = cal && cal.status === "ready";
+  const maxY = ready ? 100 : Math.max(1, ...pts.map((p) => p.y));
   const X = (x) => ((x - from) / (Date.now() - from)) * (w - 4) + 2;
   const Y = (y) => h - 3 - (y / maxY) * (h - 8);
   const line = new Path2D();
@@ -514,9 +539,9 @@ function applyMapType(type) {
 }
 
 // One pin: the count bubble in its busyness color, with the place name under it.
-function pinContent(d, lvl, count) {
+function pinContent(d, lvl, value) {
   return [
-    el("span", { class: `pin-count lvl-${lvl.level}`, text: fmt(count) }),
+    el("span", { class: `pin-count lvl-${lvl.level}`, text: value }),
     el("span", { class: "pin-name", text: placeName(d) }),
   ];
 }
@@ -648,7 +673,7 @@ function renderMap() {
   state.devices.forEach((d) => {
     if (typeof d.lat !== "number" || typeof d.lon !== "number") return;
     const info = spotInfo(d);
-    const content = pinContent(d, levelText(info), info.busy.current);
+    const content = pinContent(d, levelText(info), busyValue(info.busy, info.live));
     const chosen = state.detailOpen && d.device_id === state.selected;
     let marker = markers[d.device_id];
     if (!marker) {
@@ -873,7 +898,7 @@ function binsChart() {
           labels: {
             color: text, usePointStyle: true, pointStyle: "rectRounded", boxWidth: 10,
             generateLabels: () => [
-              { text: `Nearby (${state.cutoff} or stronger)`, fillStyle: cssVar("--series-1"), strokeStyle: cssVar("--series-1"), pointStyle: "rectRounded", fontColor: text },
+              { text: `Nearby (about ${Math.round(state.binsCut)} or stronger)`, fillStyle: cssVar("--series-1"), strokeStyle: cssVar("--series-1"), pointStyle: "rectRounded", fontColor: text },
               { text: "Farther", fillStyle: cssVar("--far"), strokeStyle: cssVar("--far"), pointStyle: "rectRounded", fontColor: text },
             ],
           },
@@ -960,8 +985,10 @@ function renderCompare() {
     el("li", {}, [el("span", { class: "who", style: `background: var(${spotColor(i)})` }), placeName(d)])));
   const from = Date.now() - state.hours * 3_600_000;
 
+  // Busyness percent. A spot with no calibration yet has no line.
   charts.cmpNear.data.datasets = state.devices.map((d, i) =>
-    compareDataset(d, i, comparePoints(d, from, (r) => nearbyAt(r, state.cutoff)), { fill: "origin", alpha: 0.10 }));
+    compareDataset(d, i, comparePoints(d, from, (r) => percentFull(r, d.calibration)), { fill: "origin", alpha: 0.10 }));
+  charts.cmpNear.options.scales.y.max = 100;
 
   // Sound: per spot, a translucent band from background up to average. The
   // average line fills down to the spot's background line (the next dataset).
@@ -1008,7 +1035,7 @@ function renderDetail() {
   const lvl = levelText(info);
   const stat = (label, value) => el("div", {}, [el("dt", { text: label }), el("dd", { text: value })]);
   $("#detail-stats").replaceChildren(
-    stat("Busyness", lvl.text),
+    stat("Busyness", info.busy.percent == null || info.live === "offline" ? lvl.text : busyValue(info.busy)),
     stat("Devices nearby", fmt(info.busy.current)),
     stat("Noise", info.sound.current == null ? "No data" : info.sound.label.replace(" than usual", "")),
   );
@@ -1028,7 +1055,9 @@ function renderDetail() {
   const ble = latest.ble || {};
   const edges = Array.isArray(ble.rssi_edges) ? ble.rssi_edges : [];
   const counts = Array.isArray(ble.rssi_counts) ? ble.rssi_counts : [];
-  const cut = edges.indexOf(state.cutoff);
+  const cal = d.calibration;
+  state.binsCut = cal && cal.status === "ready" ? cal.threshold : DEFAULT_CUTOFF;
+  const cut = edges.filter((e) => e >= state.binsCut).length - 1;
   charts.bins.data.labels = edges.length ? binLabels(edges) : [];
   charts.bins.data.datasets[0].data = counts;
   charts.bins.data.datasets[0].backgroundColor = counts.map((_, i) => cssVar(cut >= 0 && i <= cut ? "--series-1" : "--far"));
@@ -1106,6 +1135,29 @@ function renderCutoffs() {
   }
 }
 
+function renderCalibration() {
+  const words = {
+    ready: "Ready", needs_max: "Waiting for a busy enough time", needs_baseline: "Waiting for a full night",
+    needs_max_people: "Set its capacity below", needs_data: "No usable readings",
+  };
+  const body = $("#calibration tbody");
+  body.replaceChildren();
+  for (const d of state.devices) {
+    const cal = d.calibration || {};
+    const peak = cal.peak && new Date(cal.peak.to).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    body.append(el("tr", {}, [
+      el("td", { text: placeName(d) }),
+      el("td", { text: words[cal.status] || "Not computed yet" }),
+      el("td", { class: "num", text: fmt(d.max_people) }),
+      el("td", { class: "num", text: cal.threshold != null ? fmt(cal.threshold, 1)
+        : cal.candidate_threshold != null ? `(${fmt(cal.candidate_threshold, 1)})` : "–" }),
+      el("td", { text: peak || "–" }),
+      el("td", { class: "num", text: cal.baseline ? fmt(cal.baseline.reduce((a, b) => a + b, 0), 1) : "–" }),
+      el("td", { class: "num", text: cal.nights ? String(cal.nights.length) : "–" }),
+    ]));
+  }
+}
+
 function renderEditDevices() {
   const select = $("#edit-device");
   const current = select.value;
@@ -1117,7 +1169,7 @@ function renderEditDevices() {
 function fillEditForm() {
   const d = state.devices.find((x) => x.device_id === $("#edit-device").value);
   const form = $("#edit");
-  for (const name of ["location", "building", "lat", "lon", "notes"]) {
+  for (const name of ["location", "building", "lat", "lon", "notes", "max_people"]) {
     form.elements[name].value = d && d[name] != null ? d[name] : "";
   }
   form.elements.key.value = "";
@@ -1139,6 +1191,13 @@ async function saveLocation(event) {
       result.textContent = `${name === "lat" ? "Latitude" : "Longitude"} must be a number.`;
       return;
     }
+  }
+  const people = form.elements.max_people.value.trim();
+  body.max_people = people === "" ? null : Number(people);
+  if (body.max_people !== null && !(Number.isInteger(body.max_people) && body.max_people > 0)) {
+    result.className = "small bad";
+    result.textContent = "Capacity must be a whole number.";
+    return;
   }
   const key = form.elements.key.value;
   form.elements.key.value = "";  // never kept after the request is built
@@ -1167,6 +1226,7 @@ function renderAll() {
   renderMap();
   renderRaw();
   renderHealth();
+  renderCalibration();
   renderCutoffs();
   renderEditDevices();
 }
@@ -1218,7 +1278,7 @@ async function refresh() {
     state.loaded = true;
     renderAll();
     status.className = "asof";
-    status.textContent = subtitle();
+    status.textContent = "Busyness right now";
   } catch (error) {
     status.className = "asof error";
     status.textContent = `Could not load data: ${error.message}`;
@@ -1352,7 +1412,7 @@ function start() {
         $("#status").textContent = "Loading 7 days…";
         const ids = state.detailOpen ? [state.selected] : state.devices.map((d) => d.device_id);
         await Promise.all(ids.map((id) => loadWeek(id).catch(() => {})));
-        $("#status").textContent = subtitle();
+        $("#status").textContent = "Busyness right now";
       }
       renderDetail();
     });
@@ -1369,7 +1429,7 @@ function start() {
 if (typeof document !== "undefined" && document.querySelector("#cards")) start();
 if (typeof module !== "undefined") {
   module.exports = {
-    gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, busyness, noise,
+    gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightedDevices, percentFull, busyness, busyValue, noise,
     liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
   };
 }

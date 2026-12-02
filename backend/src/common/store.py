@@ -146,6 +146,18 @@ def update_device_meta(device_id, fields):
     return from_dynamo(result["Attributes"])
 
 
+def set_calibration(device_id, calibration):
+    """Store a computed calibration without touching the row's other fields."""
+    _, devices = _tables()
+    devices.update_item(
+        Key={"device_id": device_id},
+        UpdateExpression="SET #c = :c",
+        ConditionExpression="attribute_exists(device_id)",
+        ExpressionAttributeNames={"#c": "calibration"},
+        ExpressionAttributeValues={":c": to_dynamo(calibration)},
+    )
+
+
 def query_readings(device_id, ts_from=None, ts_to=None, limit=500, include_invalid=False):
     """Return (readings oldest first, truncated). If more than `limit` match,
     the most recent `limit` are returned and truncated is True."""

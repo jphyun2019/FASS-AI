@@ -10,7 +10,7 @@ Phase 1 gets real sensor numbers from four modules (five were planned; module 5 
 | --- | --- |
 | Firmware for the XIAO ESP32S3 Sense: Bluetooth (BLE) device counts and sound level features | Camera person detection |
 | One build that flashes to all four boards | WiFi CSI |
-| AWS backend: ingest endpoint, storage, read API | ML models, busyness score, per-location baseline normalization |
+| AWS backend: ingest endpoint, storage, read API | ML models (a busyness percentage with per-location baselines was added on Dec 2, 2026, section 6.4) |
 | Test website showing raw readings per device | Mobile app and campus map |
 | A device simulator so backend and website can be built before hardware works | Ground-truth label collection tooling |
 |  | WiFi sniffing and any MAC tracking (dropped, not planned) |
@@ -26,7 +26,7 @@ The main design choices were settled on Nov 13, 2026. The battery module is now 
 | Device counting | BLE advertisements only. No WiFi sniffing and no MAC tracking |
 | Backend | Serverless: API Gateway, Lambda, DynamoDB |
 | Power | Battery only, deep sleep between readings |
-| Reading interval | Every 2 minutes (changed from 5 on Dec 1, 2026, for finer time resolution) |
+| Reading interval | Every 5 minutes (2 minutes on Dec 1, 2026 only; back to 5 for battery) |
 | AWS account | Jonny's personal account |
 | Battery | 1,200 mAh USB-C rechargeable LiPo module with 3.3 V and 5 V outputs |
 
@@ -63,7 +63,7 @@ Design choices that follow from this:
 
 ## 4. Firmware design
 
-Each module runs one short cycle every 2 minutes (configurable) and sleeps the rest of the time. A cycle takes about 12 seconds.
+Each module runs one short cycle every 5 minutes (configurable) and sleeps the rest of the time. A cycle takes about 12 seconds.
 
 **Toolchain.** PlatformIO with the Arduino-ESP32 core, board `seeed_xiao_esp32s3`, and NimBLE-Arduino for BLE scanning. PlatformIO runs from the command line, so Claude Code can build and flash with `pio run -t upload`.
 
@@ -111,7 +111,9 @@ Addresses are held in a fixed 1,000-entry table in RAM that is cleared before up
 
 The batteries are 1,200 mAh USB-C LiPo modules with regulated 3.3 V and 5 V outputs. At about 15 seconds awake per 5 minute cycle and roughly 100 mA while awake, a module should last about 6 days on paper, assuming a 15% conversion loss. None of this is measured yet.
 
-Measured on Dec 1, 2026: a wake takes 11.4 to 12.4 s (about 22 s when WiFi fails to join), and one board ran 22 one-minute cycles on battery with no gaps. At the 2 minute interval the board is awake about 10% of the time, which puts the estimate at roughly 3 to 4 days per charge (7 to 10 days at 5 minutes). A full drain test has not been run.
+Measured on Dec 1, 2026: a wake takes 11.4 to 12.4 s (about 22 s when WiFi fails to join), and one board ran 22 one-minute cycles on battery with no gaps. 
+
+Battery result, Dec 1 to 2, 2026, at the 2 minute interval: brownouts began after about 11 h (module 2), 14.5 h (module 1) and 16.5 h (module 4); module 3 was still running at 17 h. Earlier estimates of 3 to 4 days (and the 6 days above) were wrong: they assumed 100 mA awake, ignored standby draw, and treated 1,200 mAh at 3.7 V as if it were at 5 V. The modules started fully charged, so 11 to 16.5 h is an average of about 45 to 70 mA at 5 V, while being awake 10% of the time accounts for only about 10 mA of it. The rest appears to be drawn during sleep (the module's converter, the Sense board, or deep sleep not going as low as expected), so a longer interval alone would add only about 10 to 15%. Sleep current is still unmeasured; a USB power meter on a sleeping board would settle it.
 
 Two properties of this kind of module can break that estimate:
 
@@ -174,13 +176,14 @@ Rules:
 
 ## 6. AWS backend
 
-The backend is four AWS services defined in one AWS SAM template, deployed with `sam deploy` to `us-east-1`.
+The backend is five AWS services (EventBridge runs the hourly job) defined in one AWS SAM template, deployed with `sam deploy` to `us-east-1`.
 
 | Service | Role |
 | --- | --- |
 | API Gateway (HTTP API) | Public HTTPS endpoint, routes, CORS for the website |
 | Lambda `ingest` (Python) | Authenticates, validates, flags, and stores each upload |
 | Lambda `api` (Python) | Serves read endpoints and device metadata updates |
+| Lambda `calibrate` (Python) | Hourly: recomputes each spot's busyness calibration (section 6.4) |
 | DynamoDB | `readings` and `devices` tables, on-demand billing |
 | S3 | Hosts the static test website |
 
@@ -189,7 +192,7 @@ The backend is four AWS services defined in one AWS SAM template, deployed with 
 | Table | Partition key | Sort key | Contents |
 | --- | --- | --- | --- |
 | `readings` | `device_id` | `ts` (epoch milliseconds) | The full payload, plus `received_at`, `valid`, `flags` |
-| `devices` | `device_id` | none | Location name, building, latitude, longitude, notes, `last_seen`, latest reading |
+| `devices` | `device_id` | none | Location name, building, latitude, longitude, notes, `last_seen`, latest reading, `max_people`, `exclude`, `calibration` |
 
 The `devices` row is updated on every upload, so the website's overview needs one small read instead of a query per device. A device that uploads for the first time gets a row automatically with the location left blank.
 
@@ -200,7 +203,7 @@ The `devices` row is updated on every upload, so the website's overview needs on
 - **Outlier flagging:** values outside plausible ranges (negative counts, counts above the 1,000-entry table size, sound above 0 dBFS) set `valid: false` with a reason in `flags`. The reading is still stored.
 - **Duplicates:** a repeated `device_id` + `seq` is ignored, so a retry after a lost response does not create a second row.
 
-Smoothing and per-location baseline normalization are not built yet. They will be added as a separate step that reads from `readings`, so nothing in phase 1 needs to change.
+Per-location baselines and busyness are a separate step that reads from `readings` (section 6.4).
 
 ### 6.3 Cost and safety
 
@@ -208,6 +211,24 @@ Smoothing and per-location baseline normalization are not built yet. They will b
 - Set a $5 monthly budget alert on day one.
 - Keys are passed as deploy parameters and never committed. Two keys: device (upload) and admin (edit device metadata).
 - Read endpoints are open in phase 1. They expose only aggregate counts and sound levels. Add a read key before sharing the URL widely.
+
+### 6.4 Busyness calibration
+
+Every hour, for each spot, in this order (`common/calibration.py`; `weightedDevices` in `web/app.js` uses the same math):
+
+1. **Subtract the minimum distribution.** For each night, take the quietest 60 minutes as a whole distribution over the 14 signal bins, and average the last 7 nights. A day counts only if it has a full hour of readings ending between 3 and 9 AM. Subtract it bin by bin, never below zero.
+2. **Find the max.** The 20 minutes with the most devices left. An older max is kept until a new one beats it.
+3. **Fit the cutoff.** A device at RSSI r counts 1 / (1 + e^(-(r - T) / 4 dB)): close devices count about 1, far ones about 0, and those near T in between. `max_people` is the spot's capacity, and the busiest time seen is taken as 90% of it (not the busiest of the year, and a room rarely fills), so T is where the max weighs `max_people` x 2 devices x 0.9. The 4 dB width is fixed, since one known max can only determine T.
+4. **Percentage.** The weighted devices now over `max_people` x 2, so the max reads 90%, shown from 0 to 100. A moment can weigh more than the max, since the max is chosen by total devices before weighting; it can read up to 100.
+
+A cutoff weaker than -82 dBm is not used, because it counts the rest of the building; the spot shows a device count until a busier time gives a usable one. Invalid, overflowed and brownout readings, and times listed in the spot's `exclude`, do not set a min or max but still appear on charts. A new max changes T for past readings too.
+
+| Spot | `max_people` (capacity) | First T (Dec 2, 2026) |
+| --- | --- | --- |
+| Carpenter | 50 | -70.5 dBm |
+| Gothic | 30 | -69.1 dBm |
+| JB's | 70 | -79.7 dBm |
+| Fitzpatrick | 40 | none yet (-84.7, from a nearly empty room). Excludes Dec 1 before 8:45 PM, a loud event |
 
 ## 7. API
 
@@ -219,7 +240,7 @@ Six endpoints under `/v1`. The mobile app will later use the same read endpoints
 | `GET /v1/devices` | None | All devices with location, `last_seen`, and latest reading |
 | `GET /v1/devices/{id}/readings` | None | Time series for one device. Query: `from`, `to` (epoch ms), `limit` (default 500), `include_invalid` |
 | `GET /v1/readings.csv` | None | Same data as CSV for one device or all, for analysis and later model training |
-| `PUT /v1/devices/{id}` | Admin key | Set location name, building, coordinates, notes |
+| `PUT /v1/devices/{id}` | Admin key | Set location name, building, coordinates, notes, `max_people`, `exclude` |
 | `GET /v1/health` | None | Returns `{"ok": true}` and the deployed version |
 
 Example response from `GET /v1/devices`:
@@ -246,12 +267,12 @@ Example response from `GET /v1/devices`:
 
 One static page (plain HTML, CSS and JavaScript, Chart.js and Leaflet from CDNs, no build step), redesigned on Dec 1, 2026 for students deciding where to study, with the team's tools kept behind one button.
 
-- **Map:** a full-screen campus map with one pin per spot, switchable between a plain map (OpenFreeMap vector tiles: the colorful "liberty" style in light mode, "dark" with parks and woods tinted green in dark mode, with only street, water and area names kept, so the pins are the only place names) and satellite imagery (Esri World Imagery); neither needs an API key, and the OpenStreetMap raster map stands in if the vector map fails to load. The map is drawn by MapLibre GL, so wheel, trackpad and pinch zoom are smooth and drags glide with momentum; there are no limits on where you can pan or zoom. Clicking anything (a spot row, a pin, the map, or the back button) glides the view back to all spots. A full-screen button fills the screen with the whole page, panels included. Wheel and trackpad zoom has momentum (a custom handler adds zoom speed per wheel event and eases it out around the pointer). With permission, the viewer's own position shows as a pulsing blue dot; it stays in the browser and is never sent to the server. In satellite mode the glass is more opaque so text stays readable. On phones (760 px and narrower) the map fills the screen and the panels become bottom sheets: the spot list peeks and expands from its grip, and the charts slide up in their own sheet when a spot or the Charts button is tapped; tapping the map closes it and glides back to all spots. Phones get lighter blur, no page scroll, and safe-area padding for the notch and home bar. Each pin shows the current "devices nearby" count, colored by busyness.
-- **Board (left panel):** the spots as rows, each with its count, busyness level, a sparkline of the last hour, and a "delayed" or "offline" note when uploads stop. Each spot has one color, shown as a dot by its name, used in every comparison chart. Delayed means more than two intervals late; offline means 30 minutes of silence.
-- **Busyness** is relative to each spot's own history, not across spots (a dining hall and a reading room are not comparable). The current value is the median of the last three readings of "devices nearby", ranked against the last 48 hours of that spot: below the 25th percentile is Quiet, then Moderate, Busy from the 60th, Very busy from the 85th. With under 3 hours of history the spot says "Learning". Noise is ranked the same way, and the -120 dBFS a failed microphone reports is shown as no data, never as quiet.
-- **Right panel, All spots (default):** devices nearby for every spot overlaid as smoothed filled lines, then one sound chart where each spot is a translucent band from its background level up to its average, with one shared legend. Hovering shows the nearest reading from each spot.
+- **Map:** a full-screen campus map with one pin per spot, switchable between a plain map (OpenFreeMap vector tiles: the colorful "liberty" style in light mode, "dark" with parks and woods tinted green in dark mode, with only street, water and area names kept, so the pins are the only place names) and satellite imagery (Esri World Imagery); neither needs an API key, and the OpenStreetMap raster map stands in if the vector map fails to load. The map is drawn by MapLibre GL, so wheel, trackpad and pinch zoom are smooth and drags glide with momentum; there are no limits on where you can pan or zoom. Clicking anything (a spot row, a pin, the map, or the back button) glides the view back to all spots. A full-screen button fills the screen with the whole page, panels included. Wheel and trackpad zoom has momentum (a custom handler adds zoom speed per wheel event and eases it out around the pointer). With permission, the viewer's own position shows as a pulsing blue dot; it stays in the browser and is never sent to the server. In satellite mode the glass is more opaque so text stays readable. On phones (760 px and narrower) the map fills the screen and the panels become bottom sheets: the spot list peeks and expands from its grip, and the charts slide up in their own sheet when a spot or the Charts button is tapped; tapping the map closes it and glides back to all spots. Phones get lighter blur, no page scroll, and safe-area padding for the notch and home bar. Each pin shows the current busyness, colored by level; an offline spot shows a dash.
+- **Board (left panel):** the spots as rows, each with its busyness percentage (a device count until it is calibrated), level, a sparkline of the last hour, and a "delayed" or "offline" note when uploads stop. Each spot has one color, shown as a dot by its name, used in every comparison chart. Delayed means more than two intervals late; offline means 30 minutes of silence.
+- **Busyness** is the percentage from section 6.4, the median of the last three readings: Quiet below 25%, Moderate from 25%, Busy from 50%, Very busy from 75%. It never uses a cutoff saved in the browser. Noise is ranked against the spot's own last 48 hours, and the -120 dBFS a failed microphone reports is shown as no data, never as quiet.
+- **Right panel, All spots (default):** busyness as a percentage, overlaid as smoothed filled lines, then one sound chart where each spot is a translucent band from its background level up to its average, with one shared legend. Hovering shows the nearest reading from each spot.
 - **Right panel, one spot (after clicking a row or pin):** for one spot, Bluetooth devices by distance as nested filled bands (within about 1, 3, 10 and 30 m, and everything heard, from the signal bins), sound level (average and background), and the latest signal-strength bins, over 1 hour, 2 hours (default), 6 hours, 24 hours, or 7 days. Longer ranges are smoothed by averaging into time buckets: raw readings for 1 hour, then 4 minutes, 10 minutes, 30 minutes, and 2 hours. Every line is labeled at its right end, so no hover is needed to tell series apart. Invalid readings are left out of the charts.
-- **Team tools (dialog):** sensor health over 48 hours (readings, missed readings from `seq`, upload failures as the rise of the board's counter within the window, invalid readings, WiFi, awake time, last start reason, dropped readings, firmware); a "nearby" cutoff selector that recomputes counts from the signal bins for every stored reading, for step 9's threshold tuning; the edit-location form (admin key asked each time, never saved); the latest payload as JSON; CSV downloads.
+- **Team tools (dialog):** sensor health over 48 hours (readings, missed readings from `seq`, upload failures as the rise of the board's counter within the window, invalid readings, WiFi, awake time, last start reason, dropped readings, firmware); the busyness calibration per spot; a cutoff explorer that recounts devices from the signal bins (it changes only its own table);  the edit-location form (admin key asked each time, never saved); the latest payload as JSON; CSV downloads.
 - **Data loading:** 48 hours per spot on first load, then every 60 seconds only the last 20 minutes, merged by `ts`, so readings that arrive late from a retry buffer still land in place. The 7 day range is loaded when picked.
 
 The API base URL is one constant at the top of `app.js`. Panels are translucent frosted glass over the map. Switches use a sliding glass pill, and buttons and panels have small spring animations (off under reduced motion). Light and dark themes are chosen by a toggle (starting from the system setting), and the theme, map type and cutoff are remembered per browser. Colors are defined once per theme as CSS variables, and the chart and busyness colors pass the dataviz palette validator in both.
@@ -286,7 +307,8 @@ campus-occupancy/
     src/
       ingest/app.py
       api/app.py
-      common/schema.py, store.py
+      calibrate/app.py
+      common/schema.py, store.py, calibration.py
     tests/
     scripts/
       simulate_devices.py    posts fake readings for 5 devices
@@ -346,7 +368,7 @@ These are the points where this doc is guessing. None blocks steps 1 to 3.
 - Whether DukeOpen works from an ESP32 in each room and allows HTTPS to AWS.
 - The right RSSI threshold for "in this room". The default of -70 dBm is a guess and will differ between a large reading room and a small lounge.
 - Whether radio activity during the BLE scan raises the microphone's noise floor. If it does, sound sampling moves to its own 5 second phase before the radio starts.
-- Whether a 10 second sound sample every 2 minutes is representative. A short burst of noise can dominate one sample.
+- Whether a 10 second sound sample every 5 minutes is representative. A short burst of noise can dominate one sample.
 - How many Bluetooth devices one person carries. Working assumption (Dec 1, 2026): about 2 in every room, since students carry a laptop as well as a phone, so people ≈ (devices nearby minus the room's empty-room count) / 2. Connected earbuds mostly do not advertise and are not counted. To be checked against a few hand headcounts per room.
 
 **Known gaps in the design**

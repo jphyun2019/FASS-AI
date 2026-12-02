@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const {
-  gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, busyness, noise,
+  gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightedDevices, percentFull, busyness, busyValue, noise,
   liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
 } = require("./app.js");
 
@@ -86,32 +86,40 @@ test("nearbyAt falls back to strong only at the board's own threshold", () => {
   assert.strictEqual(nearbyAt({}, -70), null);
 });
 
-test("busyness says Learning until there are a few hours of history", () => {
-  const readings = [0, 30, 60].map((m) => binned(m * 60_000));
-  const b = busyness(readings, -70);
-  assert.strictEqual(b.label, "Learning");
-  assert.strictEqual(b.level, 0);
-  assert.strictEqual(b.current, 7);
-  assert.strictEqual(busyness([], -70).label, "No data");
+const CAL = {
+  status: "ready", edges: [-60, -70], baseline: [1, 0, 12], threshold: -65, width_db: 4, devices_at_max: 25.6066,
+  percent_at_max: 90,
+};
+const at = (counts) => ({ ts: 0, ble: { rssi_edges: [-60, -70], rssi_counts: counts, strong: 7, rssi_threshold: -70 } });
+
+test("weighting matches the backend's example", () => {
+  // backend/tests/test_calibration.py checks the same numbers.
+  assert.ok(Math.abs(weightedDevices(at([10, 10, 10]), CAL) - 12.8033) < 1e-3);
+  assert.ok(Math.abs(percentFull(at([10, 10, 10]), CAL) - 45) < 0.01);
 });
 
-test("busyness ranks the smoothed current value against the spot's history", () => {
-  // 4 hours of quiet (1 device nearby), then three busy readings.
-  const readings = [];
-  for (let m = 0; m <= 240; m += 10) {
-    readings.push(binned(m * 60_000, { rssi_counts: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], total: 1, strong: 1 }));
+test("percentages stay between 0 and 100", () => {
+  assert.strictEqual(percentFull(at([0, 0, 5]), CAL), 0);      // below the baseline
+  assert.strictEqual(percentFull(at([500, 0, 0]), CAL), 100);  // above the max
+});
+
+test("no percentage without a usable calibration", () => {
+  for (const cal of [undefined, null, { status: "needs_max" }, { ...CAL, edges: [-60, -75] }]) {
+    assert.strictEqual(percentFull(at([10, 10, 10]), cal), null);
   }
-  for (const m of [250, 252, 254]) {
-    readings.push(binned(m * 60_000, { rssi_counts: [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], total: 9, strong: 9 }));
-  }
-  const busy = busyness(readings, -70);
-  assert.strictEqual(busy.current, 9);
-  assert.strictEqual(busy.label, "Very busy");
-  // One spike is smoothed away by the median of the last three.
-  readings.splice(-2, 2);
-  readings.push(binned(256 * 60_000, { rssi_counts: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], total: 1, strong: 1 }));
-  readings.push(binned(258 * 60_000, { rssi_counts: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], total: 1, strong: 1 }));
-  assert.strictEqual(busyness(readings, -70).current, 1);
+  const b = busyness([at([10, 10, 10])], { status: "needs_max" });
+  assert.deepStrictEqual([b.label, b.level, b.percent, b.current], ["Not calibrated", 0, null, 20]);
+  assert.strictEqual(busyValue(b), "20");
+  assert.strictEqual(busyValue(b, "offline"), "–");
+  assert.strictEqual(busyness([], CAL).label, "No data");
+});
+
+test("busyness is the median of the last three readings, as a percentage", () => {
+  const spike = busyness([at([10, 10, 10]), at([500, 0, 0]), at([12, 10, 10])], CAL);
+  assert.ok(spike.percent > 50 && spike.percent < 55);
+  assert.strictEqual(spike.label, "Busy");
+  assert.strictEqual(busyness([at([0, 0, 0])], CAL).label, "Quiet");
+  assert.strictEqual(busyness([at([500, 0, 0])], CAL).label, "Very busy");
 });
 
 test("noise ignores the -120 dBFS a failed microphone reports", () => {

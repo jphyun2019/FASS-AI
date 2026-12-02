@@ -13,6 +13,8 @@ MAX_LIMIT = 5000
 
 META_TEXT = ("location", "building", "notes")
 META_RANGE = {"lat": 90, "lon": 180}
+META_CALIBRATION = ("max_people", "exclude")  # inputs to common/calibration.py
+MAX_EXCLUDE = 20
 
 CSV_COLUMNS = [
     "device_id", "ts", "time_utc", "received_at", "valid", "flags", "fw", "seq", "age_s", "interval_s",
@@ -25,6 +27,22 @@ CSV_COLUMNS = [
 
 class BadRequest(Exception):
     pass
+
+
+def _integer(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_calibration_field(name, value):
+    if value is None:
+        return
+    if name == "max_people":
+        if not (_integer(value) and 1 <= value <= 10_000):
+            raise BadRequest("max_people must be a whole number from 1 to 10000, or null")
+    elif not (isinstance(value, list) and len(value) <= MAX_EXCLUDE and all(
+            isinstance(x, dict) and set(x) == {"from", "to"} and _integer(x["from"]) and _integer(x["to"])
+            and 0 <= x["from"] < x["to"] < 10**14 for x in value)):
+        raise BadRequest(f'exclude must be at most {MAX_EXCLUDE} {{"from": ms, "to": ms}} times, or null')
 
 
 def handler(event, context):
@@ -47,6 +65,9 @@ def _device_view(row, now):
         "lat": row.get("lat"),
         "lon": row.get("lon"),
         "notes": row.get("notes"),
+        "max_people": row.get("max_people"),
+        "exclude": row.get("exclude") or [],
+        "calibration": row.get("calibration"),
         "last_seen": last_seen,
         "interval_s": row.get("interval_s"),
         "stale": last_seen is None or now - last_seen > 2 * interval_s * 1000,
@@ -161,8 +182,11 @@ def put_device(event):
             numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
             if value is not None and not (numeric and abs(value) <= META_RANGE[name]):
                 raise BadRequest(f"{name} must be a number within ±{META_RANGE[name]}, or null")
+        elif name in META_CALIBRATION:
+            _check_calibration_field(name, value)
         else:
-            raise BadRequest(f"unknown field {name}; allowed: {', '.join(META_TEXT + tuple(META_RANGE))}")
+            allowed = META_TEXT + tuple(META_RANGE) + META_CALIBRATION
+            raise BadRequest(f"unknown field {name}; allowed: {', '.join(allowed)}")
 
     row = store.update_device_meta(event["pathParameters"]["id"], body)
     if row is None:

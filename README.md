@@ -63,7 +63,7 @@ pio run -e sleeptest -t upload          # battery check, see below
 ```
 
 The `prod` build takes one reading per wake: a 10 second BLE scan and sound
-sample, then an upload over WiFi, then deep sleep for the rest of the 2
+sample, then an upload over WiFi, then deep sleep for the rest of the 5
 minutes. It prints nothing. Readings that fail to upload wait in RTC memory
 (up to 8) and go out on the next successful wake with their `age_s`.
 

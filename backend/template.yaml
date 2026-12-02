@@ -83,6 +83,21 @@ Resources:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: "/v1/devices/{id}" }
 
+  # Recomputes each spot's busyness calibration every hour (design.md 6.4).
+  CalibrateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: calibrate.app.handler
+      Timeout: 120
+      MemorySize: 1024
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ReadingsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref DevicesTable }
+      Events:
+        Hourly:
+          Type: Schedule
+          Properties: { Schedule: rate(1 hour) }
+
   ReadingsTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -140,6 +155,8 @@ Outputs:
   ApiUrl:
     Description: Base URL of the API (append /v1/...)
     Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  CalibrateFunctionName:
+    Value: !Ref CalibrateFunction
   ReadingsTableName:
     Value: !Ref ReadingsTable
   DevicesTableName:

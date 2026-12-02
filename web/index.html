@@ -53,7 +53,7 @@
         <li><span class="swatch lvl-2"></span>Moderate</li>
         <li><span class="swatch lvl-3"></span>Busy</li>
         <li><span class="swatch lvl-4"></span>Very busy</li>
-        <li><span class="swatch lvl-0"></span>Learning</li>
+        <li><span class="swatch lvl-0"></span>Not calibrated</li>
       </ol>
     </footer>
   </aside>
@@ -82,8 +82,8 @@
         <ul id="cmp-legend" class="legend" aria-label="Spot colors"></ul>
       </div>
       <figure class="chart-block">
-        <figcaption>Devices nearby</figcaption>
-        <div class="chart tall"><canvas id="chart-cmp-near" role="img" aria-label="Devices nearby at every spot over time"></canvas></div>
+        <figcaption>Busyness (%)</figcaption>
+        <div class="chart tall"><canvas id="chart-cmp-near" role="img" aria-label="Busyness at every spot over time, as a percentage"></canvas></div>
       </figure>
       <figure class="chart-block">
         <figcaption>Sound (dBFS) <span class="hint">each band runs from background up to average</span></figcaption>
@@ -142,10 +142,26 @@
     </section>
 
     <section class="team-block">
-      <h3>Nearby cutoff</h3>
-      <p class="fine">A device counts as nearby when its signal is at or above the cutoff. Sensors also send counts in
-        5 dB bins, so you can try another cutoff on every past reading without reflashing. This changes only this page,
-        in this browser.</p>
+      <h3>Busyness calibration</h3>
+      <div class="scroll">
+        <table id="calibration">
+          <thead>
+            <tr>
+              <th>Spot</th><th>Status</th><th class="num">Capacity</th><th class="num">Cutoff (dBm)</th>
+              <th>Max seen</th><th class="num">Baseline devices</th><th class="num">Nights</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="fine">Recomputed every hour. Busyness subtracts the quietest hour of each night, then compares the
+        devices within the cutoff with the spot's capacity, taking its busiest time as 90% full. A cutoff in parentheses is too weak to use yet.</p>
+    </section>
+
+    <section class="team-block">
+      <h3>Explore a fixed cutoff</h3>
+      <p class="fine">Counts devices at or above one cutoff, from the stored bins. This changes only the table below, in
+        this browser; busyness always uses each spot's own calibration.</p>
       <label class="inline">Cutoff <select id="cutoff"></select></label>
       <div class="scroll">
         <table id="cutoffs"><thead><tr></tr></thead><tbody></tbody></table>
@@ -162,6 +178,7 @@
           <label>Latitude <input name="lat" inputmode="decimal"></label>
           <label>Longitude <input name="lon" inputmode="decimal"></label>
           <label>Notes <input name="notes" maxlength="200"></label>
+          <label>Capacity <input name="max_people" inputmode="numeric"></label>
           <label>Admin key <input name="key" type="password" autocomplete="off" required></label>
           <button type="submit" class="primary">Save location</button>
           <p id="edit-result" role="status" class="fine">The admin key is sent with this request only and is not saved.</p>

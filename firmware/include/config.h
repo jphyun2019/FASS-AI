@@ -13,7 +13,7 @@
 constexpr uint32_t INTERVAL_S = 60;
 constexpr uint32_t TEST_FAILED_UPLOADS = 3;
 #else
-constexpr uint32_t INTERVAL_S = 120;  // 300 until Dec 1, 2026; see design.md 4.6 for battery
+constexpr uint32_t INTERVAL_S = 300;  // was 120 on Dec 1, 2026; design.md 4.6 has the battery results
 constexpr uint32_t TEST_FAILED_UPLOADS = 0;
 #endif
 
