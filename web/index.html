@@ -60,6 +60,7 @@
   </aside>
 
   <section id="detail" class="drawer glass" aria-label="Charts">
+    <button id="charts-grip" type="button" class="grip" aria-label="Close charts"></button>
     <div class="drawer-bar">
       <button id="back" type="button" class="back" hidden>
         <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M12.5 4.5L7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -77,6 +78,7 @@
       </div>
     </div>
 
+    <div class="drawer-body">
     <div id="view-all" class="view">
       <div>
         <h2>All spots</h2>
@@ -114,6 +116,7 @@
         <figcaption>Signal strength now (dBm) <span id="bins-hint" class="hint">baseline removed</span></figcaption>
         <div class="chart tall"><canvas id="chart-bins" role="img" aria-label="Devices by signal strength"></canvas></div>
       </figure>
+    </div>
     </div>
   </section>
 

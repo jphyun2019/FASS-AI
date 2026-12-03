@@ -231,6 +231,7 @@ button, .button, select, input { font: inherit; color: inherit; }
 .back:hover { background: var(--fill-2); }
 .back[hidden] { display: none; }
 .drawer-bar .segmented { margin-left: auto; }
+.drawer-body { display: grid; gap: 14px; align-content: start; }
 .view { display: grid; gap: 18px; }
 .view[hidden] { display: none; }
 .view h2, .drawer h2 { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; }
@@ -294,8 +295,11 @@ pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); bor
 /* phones: a full-screen map with bottom sheets, like a maps app. The spot list
    is a sheet that peeks and expands; the charts slide up in their own sheet. */
 @media (max-width: 760px) {
-  html, body { overscroll-behavior: none; }
-  body { overflow: hidden; }
+  /* Pinned, so a swipe that runs off the end of a sheet can't drag the page. */
+  html, body { overscroll-behavior: none; position: fixed; inset: 0; overflow: hidden; }
+  .spots, .drawer-body { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  /* Sheets move by their tops: the grip, the title, the chart bar. */
+  .board-head, .grip, .drawer-bar { touch-action: none; user-select: none; -webkit-user-select: none; }
   .map { position: fixed; inset: 0; }
   .glass { -webkit-backdrop-filter: blur(10px) saturate(160%); backdrop-filter: blur(10px) saturate(160%); }
 
@@ -313,6 +317,8 @@ pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); bor
     transition: height 0.45s var(--spring), transform 0.45s var(--spring), opacity 0.3s;
   }
   .board.expanded { height: min(76dvh, 620px); }
+  .board.minimized { height: var(--board-min, 96px); }
+  .board.dragging, .drawer.dragging { transition: none; }
   .board-head { padding: 6px 18px 10px; position: relative; }
   .board-head h1 { font-size: 20px; }
   .grip {
@@ -330,17 +336,21 @@ pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); bor
   .spark { width: 64px; }
   .board-foot { padding: 8px 18px 12px; }
   .board:not(.expanded) .board-foot { display: none; }
+  .board.minimized .spots { visibility: hidden; }
 
   .drawer {
     top: auto; left: 8px; right: 8px; width: auto; z-index: 950;
     bottom: calc(8px + env(safe-area-inset-bottom));
-    max-height: min(80dvh, 720px); border-radius: 24px; padding: 12px 16px 20px;
+    max-height: min(80dvh, 720px); border-radius: 24px; padding: 0 16px 0;
+    display: flex; flex-direction: column; gap: 0; overflow: hidden;
     transform: translateY(calc(100% + 24px)); opacity: 0; pointer-events: none;
     transition: transform 0.5s var(--spring), opacity 0.25s;
   }
   [data-sheet="charts"] .drawer { transform: none; opacity: 1; pointer-events: auto; }
   [data-sheet="charts"] .board { transform: translateY(16px) scale(0.97); opacity: 0; pointer-events: none; }
-  .drawer-bar { flex-wrap: wrap; row-gap: 10px; }
+  .drawer .grip { flex: none; margin: 0; }
+  .drawer-bar { flex: none; flex-wrap: wrap; row-gap: 10px; padding-bottom: 12px; }
+  .drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 20px; margin: 0 -16px; padding-left: 16px; padding-right: 16px; }
   .sheet-only { display: grid; margin-left: auto; }
   .back[hidden] + .sheet-only { margin-left: auto; }
   .drawer .range { order: 3; width: 100%; justify-content: space-between; margin-left: 0 !important; }

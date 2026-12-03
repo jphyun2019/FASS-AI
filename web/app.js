@@ -578,6 +578,122 @@ function setSheet(name) {
   else delete document.documentElement.dataset.sheet;
 }
 
+function closeCharts() {
+  hideReadouts();
+  setSheet(null);
+  showAll();
+}
+
+// Phones: the spot list rests at one of three heights: just its title
+// ("minimized"), a few spots ("peek"), or most of the screen ("expanded").
+function boardSize() {
+  const board = $(".board");
+  return board.classList.contains("expanded") ? "expanded" : board.classList.contains("minimized") ? "minimized" : "peek";
+}
+
+function setBoardSize(size) {
+  const board = $(".board"), grip = $("#sheet-grip");
+  board.style.setProperty("--board-min", `${$(".board-head").offsetHeight + 4}px`);
+  board.classList.toggle("expanded", size === "expanded");
+  board.classList.toggle("minimized", size === "minimized");
+  grip.setAttribute("aria-expanded", String(size === "expanded"));
+  grip.setAttribute("aria-label", size === "expanded" ? "Show fewer spots" : "Show more spots");
+}
+
+// Drags a sheet by `handle`. Past a few pixels it is a drag, not a tap, and
+// the click the drag itself sets off is swallowed (the next press clears that). `onEnd` gets the distance moved
+// (down is positive) and the speed at release, in px/ms.
+function dragSheet(handle, { onStart, onMove, onEnd }) {
+  let swallow = false;
+  handle.addEventListener("click", (event) => {
+    if (swallow) { swallow = false; event.stopPropagation(); event.preventDefault(); }
+  }, true);
+  handle.addEventListener("keydown", () => { swallow = false; });
+  handle.addEventListener("pointerdown", (down) => {
+    swallow = false;
+    if (!isPhone() || down.button > 0) return;
+    const startY = down.clientY;
+    let dragging = false, lastY = startY, lastT = down.timeStamp, speed = 0;
+    const move = (event) => {
+      if (event.pointerId !== down.pointerId) return;
+      const dy = event.clientY - startY;
+      if (!dragging) {
+        if (Math.abs(dy) < 6) return;
+        dragging = true;
+        hideReadouts();
+        onStart();
+      }
+      const dt = event.timeStamp - lastT;
+      if (dt > 0) speed = 0.7 * ((event.clientY - lastY) / dt) + 0.3 * speed;
+      lastY = event.clientY;
+      lastT = event.timeStamp;
+      onMove(dy);
+    };
+    const up = (event) => {
+      if (event.pointerId !== down.pointerId) return;
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      if (!dragging) return;
+      swallow = true;
+      if (event.timeStamp - lastT > 80) speed = 0;  // held still before letting go
+      onEnd(lastY - startY, speed);
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+  });
+}
+
+// Pulling past the ends gives way less and less, like a rubber band.
+function rubber(over) {
+  return Math.sign(over) * 40 * (1 - Math.exp(-Math.abs(over) / 80));
+}
+
+function boardDrag() {
+  const board = $(".board");
+  let start = 0, sizes = {};
+  return {
+    onStart() {
+      sizes = {
+        minimized: $(".board-head").offsetHeight + 4,
+        peek: Math.min(290, innerHeight * 0.5),
+        expanded: Math.min(innerHeight * 0.76, 620),
+      };
+      start = board.offsetHeight;
+      board.classList.add("dragging");
+    },
+    onMove(dy) {
+      const want = start - dy;
+      const h = want < sizes.minimized ? sizes.minimized + rubber(want - sizes.minimized)
+        : want > sizes.expanded ? sizes.expanded + rubber(want - sizes.expanded) : want;
+      board.style.height = `${h}px`;
+    },
+    onEnd(dy, speed) {
+      // Where the sheet would coast to, then the nearest resting height.
+      const aim = start - dy - speed * 180;
+      const size = Object.keys(sizes).reduce((a, b) => Math.abs(sizes[b] - aim) < Math.abs(sizes[a] - aim) ? b : a);
+      board.classList.remove("dragging");
+      board.style.height = "";
+      setBoardSize(size);
+    },
+  };
+}
+
+// The charts sheet follows a pull down and closes if it went far or fast enough.
+function chartsDrag() {
+  const drawer = $("#detail");
+  return {
+    onStart() { drawer.classList.add("dragging"); },
+    onMove(dy) { drawer.style.transform = `translateY(${dy > 0 ? dy : rubber(dy)}px)`; },
+    onEnd(dy, speed) {
+      drawer.classList.remove("dragging");
+      drawer.style.transform = "";
+      if (dy > drawer.offsetHeight * 0.3 || (dy > 30 && speed > 0.5)) closeCharts();
+    },
+  };
+}
+
 function mapPadding() {
   if (isPhone()) {
     // Frame the spots in the part of the map above the sheet.
@@ -685,7 +801,7 @@ function renderMap() {
       if (event.originalEvent && event.originalEvent.target.closest(".pin")) return;
       if (isPhone()) {
         setSheet(null);
-        $(".board").classList.remove("expanded");
+        if (boardSize() === "expanded") setBoardSize("peek");
       }
       showAll();
     });
@@ -750,6 +866,14 @@ function timeTick(ms) {
 // every spot, since each board reads on its own schedule.
 function registerHoverMode() {
   if (typeof Chart === "undefined" || Chart.Interaction.modes.eachNearestX) return;
+  // Line charts: the readout sits along the top of the plot, on the side away
+  // from the pointer, so it never covers the point being read.
+  Chart.Tooltip.positioners.edge = function (items, position) {
+    if (!items.length) return false;
+    const { chartArea } = this.chart;
+    const x = items[0].element.x;
+    return { x, y: chartArea.top, xAlign: x > (chartArea.left + chartArea.right) / 2 ? "right" : "left", yAlign: "top" };
+  };
   Chart.Interaction.modes.eachNearestX = (chart, event) => {
     const items = [];
     chart.data.datasets.forEach((_, datasetIndex) => {
@@ -830,6 +954,68 @@ function withAlpha(hex, alpha) {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
 }
 
+// Readouts: small, and gone as soon as they are not wanted. Charts react to the
+// mouse and to taps, not to a finger sliding, so scrolling the sheet past a chart
+// never pops one up. A tapped readout fades after a moment; scrolling the panel
+// or leaving the chart clears every readout at once.
+const TAP_READOUT_MS = 2500;
+function tooltipStyle(extra = {}) {
+  return {
+    padding: { x: 8, y: 6 }, cornerRadius: 9, caretSize: 0, caretPadding: 8,
+    titleFont: { size: 11, weight: "600" }, titleMarginBottom: 3,
+    bodyFont: { size: 11.5 }, bodySpacing: 2,
+    boxWidth: 7, boxHeight: 7, boxPadding: 4, usePointStyle: true,
+    backgroundColor: "rgba(20, 22, 28, 0.82)",
+    ...extra,
+  };
+}
+
+function hideReadout(chart) {
+  if (!chart || !chart.tooltip || !chart.tooltip.getActiveElements().length) return;
+  chart.setActiveElements([]);
+  chart.tooltip.setActiveElements([], { x: 0, y: 0 });
+  chart.update("none");
+}
+
+function hideReadouts() {
+  for (const c of Object.values(charts)) hideReadout(c);
+}
+
+const readoutTimer = {
+  id: "readoutTimer",
+  afterInit(chart) {
+    // Once per canvas: a theme change builds a new chart on the same one.
+    const canvas = chart.canvas;
+    if (canvas.dataset.readout) return;
+    canvas.dataset.readout = "on";
+    let timer;
+    const hide = () => hideReadout(Chart.getChart(canvas));
+    canvas.addEventListener("pointerleave", hide);
+    canvas.addEventListener("pointerdown", () => clearTimeout(timer));
+    canvas.addEventListener("pointerup", (event) => {
+      if (event.pointerType === "mouse") return;
+      clearTimeout(timer);
+      timer = setTimeout(hide, TAP_READOUT_MS);
+    });
+  },
+  // A thin line down the plot at the point being read.
+  afterDatasetsDraw(chart) {
+    if (chart.config.type !== "line") return;
+    const active = chart.tooltip && chart.tooltip.getActiveElements();
+    if (!active || !active.length) return;
+    const { ctx, chartArea } = chart, x = active[0].element.x;
+    ctx.save();
+    ctx.strokeStyle = cssVar("--axis");
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, chartArea.top);
+    ctx.lineTo(x, chartArea.bottom);
+    ctx.stroke();
+    ctx.restore();
+  },
+};
+const CHART_EVENTS = ["mousemove", "mouseout", "click"];
+
 // Smoothed lines with filled areas. Series that overlap are drawn so the
 // first (smallest) one sits on top.
 function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.16, mode = "index", labels = true } = {}) {
@@ -863,9 +1049,10 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
         };
       }),
     },
-    plugins: [directLabels],
+    plugins: [directLabels, readoutTimer],
     options: {
       animation: false,
+      events: CHART_EVENTS,
       maintainAspectRatio: false,
       layout: { padding: { right: labels ? LABEL_GUTTER : 0 } },
       interaction: { mode, intersect: false },
@@ -889,6 +1076,7 @@ function lineChart(canvasId, series, { zero = true, fill = "origin", alpha = 0.1
         legend: { display: false },
         directLabels: { enabled: labels },
         tooltip: {
+          ...tooltipStyle({ position: "edge" }),
           itemSort: (a, b) => a.datasetIndex - b.datasetIndex,
           callbacks: {
             title: (items) => new Date(items[0].parsed.x).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }),
@@ -948,7 +1136,7 @@ function binsChart() {
   const text = cssVar("--ink-2"), grid = cssVar("--grid");
   return new Chart($("#chart-bins"), {
     type: "bar",
-    plugins: [weightCurve],
+    plugins: [weightCurve, readoutTimer],
     data: {
       labels: [],
       datasets: ["--series-1", "--far"].map((color) => ({
@@ -959,6 +1147,7 @@ function binsChart() {
     options: {
       indexAxis: "y",
       animation: false,
+      events: CHART_EVENTS,
       maintainAspectRatio: false,
       scales: {
         x: { stacked: true, beginAtZero: true, grid: { color: grid, drawTicks: false }, border: { display: false }, ticks: { color: text, maxTicksLimit: 5, precision: 0 } },
@@ -980,6 +1169,7 @@ function binsChart() {
           onClick: () => {},
         },
         tooltip: {
+          ...tooltipStyle(),
           mode: "index",
           filter: (item) => item.datasetIndex === 0,
           callbacks: {
@@ -1305,7 +1495,7 @@ async function saveLocation(event) {
     const data = await response.json();
     if (!response.ok) throw new Error(response.status === 401 ? "Wrong admin key." : data.message);
     result.className = "small muted";
-    result.textContent = "Saved.";
+    result.textContent = done;
     await refresh();
   } catch (error) {
     result.className = "small bad";
@@ -1441,19 +1631,19 @@ function start() {
   $("#back").addEventListener("click", showAll);
   // Phones: the spot list sheet expands from its grip, and the charts have their own sheet.
   $("#sheet-grip").addEventListener("click", () => {
-    const board = $(".board");
-    const open = board.classList.toggle("expanded");
-    $("#sheet-grip").setAttribute("aria-expanded", String(open));
-    $("#sheet-grip").setAttribute("aria-label", open ? "Show fewer spots" : "Show more spots");
+    setBoardSize(boardSize() === "peek" ? "expanded" : "peek");
   });
+  $("#charts-grip").addEventListener("click", closeCharts);
+  dragSheet($(".board-head"), boardDrag());
+  dragSheet($("#charts-grip"), chartsDrag());
+  dragSheet($("#detail .drawer-bar"), chartsDrag());
+  $("#detail").addEventListener("scroll", hideReadouts, { passive: true });
+  $("#detail .drawer-body").addEventListener("scroll", hideReadouts, { passive: true });
   $("#open-charts").addEventListener("click", () => {
     if (state.detailOpen) showAll();
     setSheet("charts");
   });
-  $("#close-sheet").addEventListener("click", () => {
-    setSheet(null);
-    showAll();
-  });
+  $("#close-sheet").addEventListener("click", closeCharts);
   $("#locate").addEventListener("click", () => startLocation(true));
   $("#fullscreen").addEventListener("click", toggleFullscreen);
   document.addEventListener("fullscreenchange", syncFullscreen);
