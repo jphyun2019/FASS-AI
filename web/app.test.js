@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightAt, binCenter, binSplit, weightedDevices, percentFull, busyness, busyValue, noise,
-  liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
+  chargedText, liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
 } = require("./app.js");
 
 const reading = (seq, minutes, interval_s = 300) => ({ seq, ts: minutes * 60_000, interval_s });
@@ -58,6 +58,12 @@ test("ago and fmt", () => {
   assert.strictEqual(ago(0, 7_200_000), "2 h ago");
   assert.strictEqual(fmt(-41.23, 1), "-41.2");
   assert.strictEqual(fmt(undefined), "–");
+});
+
+test("last charged shows when and how long ago, or a dash", () => {
+  assert.strictEqual(chargedText(null), "–");
+  assert.strictEqual(chargedText(undefined), "–");
+  assert.match(chargedText(0, 7_200_000), /\(2 h ago\)$/);
 });
 
 test("median and percentRank", () => {

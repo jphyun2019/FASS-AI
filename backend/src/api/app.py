@@ -13,6 +13,7 @@ MAX_LIMIT = 5000
 
 META_TEXT = ("location", "building", "notes")
 META_RANGE = {"lat": 90, "lon": 180}
+META_TIME = ("last_charged",)  # epoch ms, set by hand: charging leaves no trace in the readings
 META_CALIBRATION = ("max_people", "max_percent", "exclude")  # inputs to common/calibration.py
 MAX_EXCLUDE = 20
 
@@ -68,6 +69,7 @@ def _device_view(row, now):
         "lat": row.get("lat"),
         "lon": row.get("lon"),
         "notes": row.get("notes"),
+        "last_charged": row.get("last_charged"),
         "max_people": row.get("max_people"),
         "max_percent": row.get("max_percent"),
         "exclude": row.get("exclude") or [],
@@ -186,10 +188,13 @@ def put_device(event):
             numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
             if value is not None and not (numeric and abs(value) <= META_RANGE[name]):
                 raise BadRequest(f"{name} must be a number within ±{META_RANGE[name]}, or null")
+        elif name in META_TIME:
+            if value is not None and not (_integer(value) and 0 < value <= http.now_ms() + 3_600_000):
+                raise BadRequest(f"{name} must be a time in epoch milliseconds that is not in the future, or null")
         elif name in META_CALIBRATION:
             _check_calibration_field(name, value)
         else:
-            allowed = META_TEXT + tuple(META_RANGE) + META_CALIBRATION
+            allowed = META_TEXT + tuple(META_RANGE) + META_TIME + META_CALIBRATION
             raise BadRequest(f"unknown field {name}; allowed: {', '.join(allowed)}")
 
     row = store.update_device_meta(event["pathParameters"]["id"], body)

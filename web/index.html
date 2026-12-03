@@ -134,7 +134,7 @@
         <table id="health">
           <thead>
             <tr>
-              <th>Spot</th><th>Device</th><th>Last upload</th>
+              <th>Spot</th><th>Device</th><th>Last upload</th><th>Last charged</th>
               <th class="num">Readings</th><th class="num">Missed</th><th class="num">Upload failures</th>
               <th class="num">Invalid</th><th class="num">WiFi (dBm)</th><th class="num">Awake (s)</th>
               <th>Last start</th><th class="num">Dropped</th><th>Firmware</th>
@@ -188,7 +188,10 @@
           <label>Notes <input name="notes" maxlength="200"></label>
           <label>Capacity <input name="max_people" inputmode="numeric"></label>
           <label>Admin key <input name="key" type="password" autocomplete="off" required></label>
-          <button type="submit" class="primary">Save location</button>
+          <p class="links">
+            <button type="submit" class="primary">Save location</button>
+            <button id="mark-charged" type="button" class="button">Mark charged now</button>
+          </p>
           <p id="edit-result" role="status" class="fine">The admin key is sent with this request only and is not saved.</p>
         </form>
       </section>

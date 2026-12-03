@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--max-people", type=int, help="the spot's capacity in people (calibration)")
     parser.add_argument("--max-percent", type=int,
                         help="how full the spot's max so far was, if not 90; that max is then held. 0 clears it.")
+    parser.add_argument("--charged", nargs="?", const="now", metavar="WHEN",
+                        help="when the battery was last charged: now, or a local time like 2026-12-02T11:50")
     parser.add_argument("--exclude", nargs=2, action="append", metavar=("FROM", "TO"),
                         help="local times, e.g. 2026-12-01T00:00 2026-12-01T20:45, left out of the min and max; "
                              "repeat for more. Replaces the stored list.")
@@ -36,6 +38,9 @@ def main():
         sys.exit("need --url (or API_URL) and the ADMIN_API_KEY environment variable")
 
     fields = {k: getattr(args, k) for k in ("location", "building", "lat", "lon", "notes", "max_people", "max_percent")}
+    if args.charged:
+        when = datetime.now() if args.charged == "now" else datetime.fromisoformat(args.charged)
+        fields["last_charged"] = int(when.timestamp() * 1000)
     if args.exclude:
         fields["exclude"] = [
             {"from": int(datetime.fromisoformat(a).timestamp() * 1000),
@@ -44,7 +49,7 @@ def main():
     if args.max_percent == 0:
         fields["max_percent"] = None  # back to the default
     if not fields:
-        sys.exit("nothing to set; pass at least one of --location --building --lat --lon --notes --max-people --max-percent --exclude")
+        sys.exit("nothing to set; pass at least one of --location --building --lat --lon --notes --max-people --max-percent --charged --exclude")
 
     request = urllib.request.Request(
         f"{args.url.rstrip('/')}/v1/devices/{urllib.parse.quote(args.device_id, safe='')}",

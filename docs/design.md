@@ -192,7 +192,7 @@ The backend is five AWS services (EventBridge runs the hourly job) defined in on
 | Table | Partition key | Sort key | Contents |
 | --- | --- | --- | --- |
 | `readings` | `device_id` | `ts` (epoch milliseconds) | The full payload, plus `received_at`, `valid`, `flags` |
-| `devices` | `device_id` | none | Location name, building, latitude, longitude, notes, `last_seen`, latest reading, `max_people`, `max_percent`, `exclude`, `calibration` |
+| `devices` | `device_id` | none | Location name, building, latitude, longitude, notes, `last_seen`, latest reading, `max_people`, `max_percent`, `exclude`, `calibration`, `last_charged` |
 
 The `devices` row is updated on every upload, so the website's overview needs one small read instead of a query per device. A device that uploads for the first time gets a row automatically with the location left blank.
 
@@ -219,17 +219,17 @@ Every hour, for each spot, in this order (`common/calibration.py`; `weightedDevi
 1. **Subtract the minimum distribution.** For each night, take the quietest 60 minutes as a whole distribution over the 14 signal bins, and average the last 7 nights. A day counts only if it has a full hour of readings ending between 3 and 9 AM. Subtract it bin by bin, never below zero.
 2. **Solve the max and the cutoff together.** A device at RSSI r counts 1 / (1 + e^(-(r - T) / 3.5 dB)): close devices count about 1, far ones about 0, and those near T in between. `max_people` is the spot's capacity, and the busiest time seen is taken as 90% of it (not the busiest of the year, and a room rarely fills). Each 20 minutes alone has one T at which it weighs `max_people` x 2 devices x 0.9; the strictest of those is the cutoff, and its 20 minutes is the max. Raising T lowers every window, so nothing else can read above it. An older max is kept until a new one beats it. The 3.5 dB width is fixed (4 dB until Dec 2, 2026), since one known max can only determine T. Until Dec 2, 2026 the max was the 20 minutes with the most devices at any strength, which could differ from the busiest close by.
 3. **Held max.** A spot can set `max_percent` instead of 90 when its max so far is known to be more or less full. That max is then held, so a busier time reads above it, until `max_percent` is cleared.
-4. **Over 100%.** Only a held max can be passed. If any 20 minutes would read over 100%, T is raised until the busiest reads 95%, which lowers every other reading. That window is saved as `over` and kept until its time is excluded.
+4. **Over 100%.** Only a held max can be passed. If any 20 minutes would read over 100% (past 100.5%, so a max held at exactly 100 is not over), T is raised until the busiest reads 95%, which lowers every other reading. That window is saved as `over` and kept until its time is excluded.
 5. **Percentage.** The weighted devices now over `max_people` x 2, so the max reads 90% (or `max_percent`), shown from 0 to 100.
 
 A cutoff weaker than -82 dBm is not used, because it counts the rest of the building; the spot shows a device count until a busier time gives a usable one. Invalid, overflowed and brownout readings, and times listed in the spot's `exclude`, do not set a min or max but still appear on charts. A new max changes T for past readings too.
 
-| Spot | `max_people` (capacity) | T (Dec 2, 2026) |
+| Spot | `max_people` (capacity) | Setting and T (Dec 2, 2026) |
 | --- | --- | --- |
-| Carpenter | 50 | -70.8 dBm |
-| Gothic | 40 (30 at first) | -71.3 dBm |
-| JB's | 80 (70 at first) | -78.3 dBm, `max_percent` 64, fitted to estimates of 80% then 70% at noon |
-| Fitzpatrick | 40 | -73.2 dBm, still rising with its first busy day. Excludes Dec 1 before 8:45 PM, a loud event |
+| Carpenter | 50 | `max_percent` 98, -71.4 dBm |
+| Gothic | 40 (30 at first) | `max_percent` 98, -71.1 dBm |
+| JB's | 80 (70 at first) | `max_percent` 64, -78.3 dBm, fitted to estimates of 80% then 70% at noon |
+| Fitzpatrick | 40 | `max_percent` 100 for an event on Dec 2 (12:55 to 1:15 PM), about -68 dBm. Excludes Dec 1 before 8:45 PM, a loud event |
 
 ## 7. API
 
@@ -241,7 +241,7 @@ Six endpoints under `/v1`. The mobile app will later use the same read endpoints
 | `GET /v1/devices` | None | All devices with location, `last_seen`, and latest reading |
 | `GET /v1/devices/{id}/readings` | None | Time series for one device. Query: `from`, `to` (epoch ms), `limit` (default 500), `include_invalid` |
 | `GET /v1/readings.csv` | None | Same data as CSV for one device or all, for analysis and later model training |
-| `PUT /v1/devices/{id}` | Admin key | Set location name, building, coordinates, notes, `max_people`, `max_percent`, `exclude` |
+| `PUT /v1/devices/{id}` | Admin key | Set location name, building, coordinates, notes, `max_people`, `max_percent`, `exclude`, `last_charged` |
 | `GET /v1/health` | None | Returns `{"ok": true}` and the deployed version |
 
 Example response from `GET /v1/devices`:
@@ -273,7 +273,7 @@ One static page (plain HTML, CSS and JavaScript, Chart.js and Leaflet from CDNs,
 - **Busyness** is the percentage from section 6.4, the median of the last three readings: Empty below 20%, Available from 20%, Filling from 50%, Full from 75%, Packed above 90% (highlighted on its row and pin). It never uses a cutoff saved in the browser. Noise is ranked against the spot's own last 48 hours, leaving out its `exclude` times, and the -120 dBFS a failed microphone reports is shown as no data, never as quiet.
 - **Right panel, All spots (default):** busyness as a percentage, overlaid as smoothed filled lines, then one sound chart where each spot is a translucent band from its background level up to its average, with one shared legend. Hovering shows the nearest reading from each spot.
 - **Right panel, one spot (after clicking a row or pin):** for one spot, busyness over time first (hidden until the spot is calibrated), then sound level (average and background), Bluetooth devices by distance as nested filled bands (within about 1, 3, 10 and 30 m, and everything heard, from the signal bins), and the latest signal-strength bins with the baseline removed, each bar split into the part that counts and the rest, with the weighting curve drawn over them, over 1 hour, 2 hours (default), 6 hours, 24 hours, or 7 days. Longer ranges are smoothed by averaging into time buckets: raw readings for 1 hour, then 4 minutes, 10 minutes, 30 minutes, and 2 hours. Every line is labeled at its right end, so no hover is needed to tell series apart. Invalid readings are left out of the charts.
-- **Team tools (dialog):** sensor health over 48 hours (readings, missed readings from `seq`, upload failures as the rise of the board's counter within the window, invalid readings, WiFi, awake time, last start reason, dropped readings, firmware); the busyness calibration per spot; a cutoff explorer that recounts devices from the signal bins (it changes only its own table);  the edit-location form (admin key asked each time, never saved); the latest payload as JSON; CSV downloads.
+- **Team tools (dialog):** sensor health over 48 hours (readings, missed readings from `seq`, upload failures as the rise of the board's counter within the window, invalid readings, WiFi, awake time, last start reason, dropped readings, firmware, and when the battery was last charged, marked by hand with a button because charging leaves no trace in the readings); the busyness calibration per spot; a cutoff explorer that recounts devices from the signal bins (it changes only its own table);  the edit-location form (admin key asked each time, never saved); the latest payload as JSON; CSV downloads.
 - **Data loading:** 48 hours per spot on first load, then every 60 seconds only the last 20 minutes, merged by `ts`, so readings that arrive late from a retry buffer still land in place. The 7 day range is loaded when picked.
 
 The API base URL is one constant at the top of `app.js`. Panels are translucent frosted glass over the map. Switches use a sliding glass pill, and buttons and panels have small spring animations (off under reduced motion). Light and dark themes are chosen by a toggle (starting from the system setting), and the theme, map type and cutoff are remembered per browser. Colors are defined once per theme as CSS variables, and the chart and busyness colors pass the dataviz palette validator in both.

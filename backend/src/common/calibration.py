@@ -24,6 +24,7 @@ WIDTH_DB = 3.5           # smaller is stricter; 4.0 until Dec 2, 2026
 DEVICES_PER_PERSON = 2
 PERCENT_AT_MAX = 90      # max_people is capacity; the busiest time seen is taken as this much of it
 PERCENT_WHEN_OVER = 95   # where a window that read over 100% is refitted to
+OVER_TOLERANCE = 1.005   # "over 100%" means past 100.5%, so a max held at exactly 100% is not over
 BASELINE_WINDOW_S = 3600
 BASELINE_NIGHTS = 7
 PEAK_WINDOW_S = 1200
@@ -173,7 +174,7 @@ def refit_over_full(threshold, candidates, base, edges, full):
     reading PERCENT_WHEN_OVER; (T unchanged, None) if none was over. Only a held
     max can let a window go over: otherwise the max is already the busiest."""
     nets = _nets(candidates, base)
-    if _busiest(nets, edges, threshold)[0] <= full:
+    if _busiest(nets, edges, threshold)[0] <= full * OVER_TOLERANCE:
         return threshold, None
     return _tighten(threshold, None, nets, edges, full * PERCENT_WHEN_OVER / 100)
 

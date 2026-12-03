@@ -1362,6 +1362,13 @@ function renderRaw() {
 
 // ---------- team tools ----------
 
+// "Dec 2, 11:50 AM (4 h ago)", or a dash if nobody has marked it.
+function chargedText(ms, now = Date.now()) {
+  if (ms == null) return "–";
+  const when = new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return `${when} (${ago(ms, now)})`;
+}
+
 function renderHealth() {
   $("#health-window").textContent = `last ${BASELINE_H} hours`;
   const body = $("#health tbody");
@@ -1378,6 +1385,7 @@ function renderHealth() {
       el("td", { text: placeName(d) }),
       el("td", {}, el("code", { text: d.device_id })),
       el("td", { class: live === "live" ? "" : "bad", text: ago(d.last_seen) }),
+      el("td", { text: chargedText(d.last_charged) }),
       el("td", { class: "num", text: String(gaps.count) }),
       el("td", { class: bad(gaps.missed), text: String(gaps.missed) }),
       el("td", { class: bad(failures), text: String(failures) }),
@@ -1484,8 +1492,23 @@ async function saveLocation(event) {
     result.textContent = "Capacity must be a whole number.";
     return;
   }
+  await putDevice(deviceId, body, "Saved.");
+}
+
+// Records when a battery was charged. Nothing in the readings shows charging.
+async function markCharged() {
+  await putDevice($("#edit-device").value, { last_charged: Date.now() }, "Marked as charged now.");
+}
+
+async function putDevice(deviceId, body, done) {
+  const form = $("#edit"), result = $("#edit-result");
   const key = form.elements.key.value;
   form.elements.key.value = "";  // never kept after the request is built
+  if (!key) {
+    result.className = "small bad";
+    result.textContent = "Enter the admin key first.";
+    return;
+  }
   try {
     const response = await fetch(`${API_BASE}/v1/devices/${encodeURIComponent(deviceId)}`, {
       method: "PUT",
@@ -1659,6 +1682,7 @@ function start() {
     if (event.key === "Escape" && state.detailOpen && !$("#team").open) showAll();
   });
   $("#edit").addEventListener("submit", saveLocation);
+  $("#mark-charged").addEventListener("click", markCharged);
   $("#edit-device").addEventListener("change", fillEditForm);
   $("#cutoff").addEventListener("change", (event) => {
     state.cutoff = Number(event.target.value);
@@ -1715,6 +1739,6 @@ if (typeof document !== "undefined" && document.querySelector("#cards")) start()
 if (typeof module !== "undefined") {
   module.exports = {
     gapStats, failuresInWindow, ago, fmt, median, percentRank, nearbyAt, weightAt, binCenter, binSplit, weightedDevices, percentFull, busyness, busyValue, noise,
-    liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
+    chargedText, liveness, mergeReadings, withBreaks, binLabels, bucketAverage, smoothingMs,
   };
 }

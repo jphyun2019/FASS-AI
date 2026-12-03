@@ -178,6 +178,13 @@ def test_a_held_max_still_refits_when_it_goes_over_100():
     assert percent(result, [150, 150, 150]) == pytest.approx(95, abs=0.05)
 
 
+def test_a_max_held_at_exactly_100_is_not_over():
+    first = cal.calibrate(day((2026, 12, 3)), 30, max_percent=100)
+    assert "over" not in first and percent(first, first["peak"]["bins"]) == pytest.approx(100, abs=0.05)
+    again = cal.calibrate(day((2026, 12, 3)), 30, previous=first, max_percent=100)
+    assert "over" not in again and percent(again, again["peak"]["bins"]) == pytest.approx(100, abs=0.05)
+
+
 def test_without_a_max_people_the_baseline_is_still_kept():
     result = cal.calibrate(day((2026, 12, 3)), None)
     assert result["status"] == "needs_max_people" and result["baseline"] == [1, 0, 12]
@@ -213,6 +220,18 @@ def test_max_people_and_exclude_can_be_set(post_reading, sample):
     status, body = put({"max_people": 70, "exclude": [{"from": 1, "to": 2}]})
     assert status == 200 and body["max_people"] == 70 and body["exclude"] == [{"from": 1, "to": 2}]
     assert put({"max_people": 70}, key="wrong")[0] == 401
+
+
+def test_last_charged_can_be_set_and_cleared(backend, post_reading, sample):
+    post_reading(sample)
+    assert put({"last_charged": backend.now})[1]["last_charged"] == backend.now
+    assert put({"last_charged": None})[1]["last_charged"] is None
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, "now", True, 99_999_999_999_999])
+def test_bad_last_charged_is_rejected(post_reading, sample, value):
+    post_reading(sample)
+    assert put({"last_charged": value})[0] == 400
 
 
 @pytest.mark.parametrize("body", [
