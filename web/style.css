@@ -314,9 +314,10 @@ pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); bor
     top: auto; left: 8px; right: 8px; width: auto;
     bottom: calc(8px + env(safe-area-inset-bottom));
     height: var(--peek, 290px); border-radius: 24px;
-    transition: height 0.45s var(--spring), transform 0.45s var(--spring), opacity 0.3s;
+    /* Sheets glide and settle; no overshoot. */
+    transition: height 0.4s var(--ease), transform 0.45s var(--ease);
   }
-  .board.expanded { height: min(76dvh, 620px); }
+  .board.expanded { height: var(--board-max, min(76dvh, 620px)); }
   .board.minimized { height: var(--board-min, 96px); }
   .board.dragging, .drawer.dragging { transition: none; }
   .board-head { padding: 6px 18px 10px; position: relative; }
@@ -343,11 +344,12 @@ pre { margin: 0; max-height: 240px; overflow: auto; background: var(--fill); bor
     bottom: calc(8px + env(safe-area-inset-bottom));
     max-height: min(80dvh, 720px); border-radius: 24px; padding: 0 16px 0;
     display: flex; flex-direction: column; gap: 0; overflow: hidden;
-    transform: translateY(calc(100% + 24px)); opacity: 0; pointer-events: none;
-    transition: transform 0.5s var(--spring), opacity 0.25s;
+    transform: translateY(calc(100% + 24px + env(safe-area-inset-bottom))); visibility: hidden; pointer-events: none;
+    transition: transform 0.45s var(--ease), visibility 0s 0.45s;
   }
-  [data-sheet="charts"] .drawer { transform: none; opacity: 1; pointer-events: auto; }
-  [data-sheet="charts"] .board { transform: translateY(16px) scale(0.97); opacity: 0; pointer-events: none; }
+  [data-sheet="charts"] .drawer { transform: none; visibility: visible; pointer-events: auto; transition: transform 0.45s var(--ease); }
+  /* The spot list slides down out of the way while the charts are up. */
+  [data-sheet="charts"] .board { transform: translateY(calc(100% + 24px + env(safe-area-inset-bottom))); pointer-events: none; }
   .drawer .grip { flex: none; margin: 0; }
   .drawer-bar { flex: none; flex-wrap: wrap; row-gap: 10px; padding-bottom: 12px; }
   .drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 20px; margin: 0 -16px; padding-left: 16px; padding-right: 16px; }

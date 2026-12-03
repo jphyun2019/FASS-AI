@@ -362,6 +362,7 @@ function renderCards() {
     box.append(row);
     drawSpark(spark, info.readings, d.calibration);
   });
+  if (isPhone()) measureBoard();  // the list's length sets the sheet's heights
 }
 
 // The last SPARK_HOURS of busyness (or of devices nearby, before a spot is
@@ -591,9 +592,27 @@ function boardSize() {
   return board.classList.contains("expanded") ? "expanded" : board.classList.contains("minimized") ? "minimized" : "peek";
 }
 
+// The three heights, in px. The taller two never exceed what the spots need,
+// so a short list leaves no empty space at the bottom of the sheet.
+function measureBoard() {
+  const board = $(".board"), head = $(".board-head"), foot = $(".board-foot");
+  const shown = foot.style.display;
+  foot.style.display = "block";  // hidden unless expanded; measure it anyway
+  const footH = foot.offsetHeight;
+  foot.style.display = shown;
+  const fits = head.offsetHeight + $("#cards").scrollHeight + footH;
+  const minimized = head.offsetHeight + 4;
+  const expanded = Math.max(minimized, Math.min(innerHeight * 0.76, 620, fits));
+  const peek = Math.max(minimized, Math.min(290, innerHeight * 0.5, expanded));
+  board.style.setProperty("--board-min", `${minimized}px`);
+  board.style.setProperty("--peek", `${peek}px`);
+  board.style.setProperty("--board-max", `${expanded}px`);
+  return { minimized, peek, expanded };
+}
+
 function setBoardSize(size) {
   const board = $(".board"), grip = $("#sheet-grip");
-  board.style.setProperty("--board-min", `${$(".board-head").offsetHeight + 4}px`);
+  measureBoard();
   board.classList.toggle("expanded", size === "expanded");
   board.classList.toggle("minimized", size === "minimized");
   grip.setAttribute("aria-expanded", String(size === "expanded"));
@@ -655,11 +674,7 @@ function boardDrag() {
   let start = 0, sizes = {};
   return {
     onStart() {
-      sizes = {
-        minimized: $(".board-head").offsetHeight + 4,
-        peek: Math.min(290, innerHeight * 0.5),
-        expanded: Math.min(innerHeight * 0.76, 620),
-      };
+      sizes = measureBoard();
       start = board.offsetHeight;
       board.classList.add("dragging");
     },
@@ -680,7 +695,8 @@ function boardDrag() {
   };
 }
 
-// The charts sheet follows a pull down and closes if it went far or fast enough.
+// The charts sheet follows a pull down and closes if it went far or fast
+// enough, leaving the spot list at its smallest; pull that up to open it.
 function chartsDrag() {
   const drawer = $("#detail");
   return {
@@ -689,7 +705,10 @@ function chartsDrag() {
     onEnd(dy, speed) {
       drawer.classList.remove("dragging");
       drawer.style.transform = "";
-      if (dy > drawer.offsetHeight * 0.3 || (dy > 30 && speed > 0.5)) closeCharts();
+      if (dy > drawer.offsetHeight * 0.3 || (dy > 30 && speed > 0.5)) {
+        setBoardSize("minimized");
+        closeCharts();
+      }
     },
   };
 }
@@ -1726,7 +1745,7 @@ function start() {
       renderDetail();
     });
   }
-  window.addEventListener("resize", () => { renderCards(); placeThumbs(); });
+  window.addEventListener("resize", () => { renderCards(); placeThumbs(); if (isPhone()) measureBoard(); });
   placeThumbs();
   if (document.fonts) document.fonts.ready.then(placeThumbs);  // widths change once Geist loads
   $("#status").textContent = "Loading…";
