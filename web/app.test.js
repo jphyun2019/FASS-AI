@@ -204,6 +204,14 @@ test("binLabels", () => {
   assert.deepStrictEqual(labels, ["≥ -40", "-45 to -41", "-50 to -46", "< -50"]);
 });
 
+test("noise ignores estimated sound when judging usual", () => {
+  const hour = 3_600_000;
+  const real = Array.from({ length: 40 }, (_, i) => ({ ts: i * hour / 4, sound: { avg_dbfs: -60 } }));
+  const loudEstimates = Array.from({ length: 40 }, (_, i) => ({ ts: (10 + i / 4) * hour, imputed: true, sound: { avg_dbfs: -30 } }));
+  const now = [0, 1, 2].map((i) => ({ ts: 21 * hour + i * 120_000, sound: { avg_dbfs: -50 } }));
+  assert.strictEqual(noise([...real, ...loudEstimates, ...now]).label, "Louder than usual");
+});
+
 test("bucketAverage averages points per bucket and skips nulls", () => {
   const pts = [{ x: 0, y: 2 }, { x: 50, y: 4 }, { x: 100, y: null }, { x: 150, y: 9 }, { x: 420, y: 1 }];
   assert.deepStrictEqual(bucketAverage(pts, 100), [

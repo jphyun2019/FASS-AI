@@ -170,7 +170,7 @@ function busyValue(busy, live) {
 // Sound now versus this spot's history, leaving out the spot's excluded times
 // (such as a loud event). -120 dBFS means the mic failed.
 function noise(readings, exclude = []) {
-  const heard = readings.filter((r) => r.sound && typeof r.sound.avg_dbfs === "number" && r.sound.avg_dbfs > MIC_FAILED_DBFS);
+  const heard = readings.filter((r) => !r.imputed && r.sound && typeof r.sound.avg_dbfs === "number" && r.sound.avg_dbfs > MIC_FAILED_DBFS);
   const current = median(heard.slice(-SMOOTH_N).map((r) => r.sound.avg_dbfs));
   if (current == null) return { label: "No sound data", current: null };
   const history = heard.filter((r) => !exclude.some((x) => x.from <= r.ts && r.ts < x.to));
@@ -251,6 +251,8 @@ const state = {
   week: {},           // device_id -> last 7 days, loaded when that range is picked
   selected: null,
   hours: 2,
+  endOffset: 0,       // ms: the charts end this long before now (moved back by dragging them)
+  panning: false,
   cutoff: DEFAULT_CUTOFF,
   loaded: false,
   detailOpen: false,
@@ -876,6 +878,7 @@ function timeTicks(min, max) {
 function timeTick(ms) {
   const date = new Date(ms);
   if (state.hours > 48) return date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  if (!date.getHours() && !date.getMinutes()) return date.toLocaleDateString([], { weekday: "short" });  // midnight names the day
   return date.getMinutes()
     ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : date.toLocaleTimeString([], { hour: "numeric" });
@@ -925,7 +928,8 @@ const directLabels = {
       if (meta.hidden || ds.unlabeled) return;
       for (let j = meta.data.length - 1; j >= 0; j--) {
         const point = meta.data[j], raw = ds.data[j];
-        if (raw && raw.y != null && !point.skip && Number.isFinite(point.y)) {
+        // The last point in view: after dragging back in time, newer ones are off to the right.
+        if (raw && raw.y != null && !point.skip && Number.isFinite(point.y) && point.x <= chartArea.right + 0.5) {
           ends.push({ x: point.x, y: point.y, text: ds.shortLabel || ds.label, color: ds.borderColor });
           break;
         }
@@ -1002,6 +1006,9 @@ function hideReadouts() {
 
 const readoutTimer = {
   id: "readoutTimer",
+  beforeEvent() {
+    if (state.panning) return false;  // no readouts while a chart is being dragged
+  },
   afterInit(chart) {
     // Once per canvas: a theme change builds a new chart on the same one.
     const canvas = chart.canvas;
@@ -1262,12 +1269,13 @@ function compareDataset(d, index, value, { fill, alpha, digits = 0, label, unlab
   };
 }
 
-// One spot's points for a comparison chart, on the shared time grid.
-function comparePoints(d, from, value) {
-  const source = state.hours > BASELINE_H ? state.week[d.device_id] || [] : state.readings[d.device_id] || [];
+// One spot's points for a comparison chart, on the shared time grid. Every
+// loaded reading is included, so dragging the chart only moves its window.
+function comparePoints(d, value) {
+  const source = sourceFor(d);
   const interval = (d.latest && d.latest.interval_s) || 120;
   const bucket = smoothingMs(state.hours);
-  const pts = validOf(source).filter((r) => r.ts >= from).map((r) => {
+  const pts = validOf(source).map((r) => {
     const y = value(r);
     // -120 dBFS is a failed microphone, not silence.
     return { x: snapTs(r.ts, interval), y: typeof y === "number" && y > MIC_FAILED_DBFS ? y : null };
@@ -1275,28 +1283,153 @@ function comparePoints(d, from, value) {
   return withBreaks(bucketAverage(pts, bucket), Math.max(3 * interval * 1000, 2.5 * bucket));
 }
 
+// ---------- moving through time ----------
+// The charts show state.hours ending state.endOffset before now. Dragging a
+// chart sideways (swiping on a phone, scrolling sideways on a trackpad) moves
+// every chart together; older than BASELINE_H loads the 7 days.
+const WEEK_MS = 168 * 3_600_000;
+
+function viewRange(now = Date.now()) {
+  const to = now - state.endOffset;
+  return { from: to - state.hours * 3_600_000, to };
+}
+
+// How far back the window may end: its start stops at the oldest reading,
+// once that is known (the 7 days are loaded, or the 48 hours already reach
+// back past the first reading); until then, up to 7 days.
+function maxOffset(now = Date.now()) {
+  const span = state.hours * 3_600_000;
+  const ids = state.detailOpen ? [state.selected] : state.devices.map((d) => d.device_id);
+  let oldest = Infinity, known = ids.length > 0;
+  for (const id of ids) {
+    const week = state.week[id], recent = state.readings[id] || [];
+    const list = week && week.length ? week : recent;
+    const first = list.length ? Math.min(list[0].ts, list[list.length - 1].ts) : Infinity;
+    if (!week && !(first > now - (BASELINE_H - 1) * 3_600_000)) known = false;
+    oldest = Math.min(oldest, first);
+  }
+  const limit = known && oldest < Infinity ? now - oldest - span : WEEK_MS - span;
+  return Math.max(0, limit);
+}
+
+function usesWeek() {
+  return viewRange().from < Date.now() - BASELINE_H * 3_600_000;
+}
+
+function sourceFor(d) {
+  const week = state.week[d.device_id];
+  return usesWeek() && week ? week : state.readings[d.device_id] || [];
+}
+
+async function loadRange() {
+  if (!usesWeek()) return;
+  const ids = (state.detailOpen ? [state.selected] : state.devices.map((d) => d.device_id)).filter((id) => !state.week[id]);
+  if (!ids.length) return;
+  $("#status").textContent = "Loading 7 days…";
+  await Promise.all(ids.map((id) => loadWeek(id).catch(() => {})));
+  $("#status").textContent = "Busyness right now";
+}
+
+// Moves the window only: cheap enough to run on every pointer move.
+function setOffset(ms) {
+  state.endOffset = Math.min(maxOffset(), Math.max(0, ms));
+  const { from, to } = viewRange();
+  for (const c of [charts.busy, charts.bands, charts.sound, charts.cmpNear, charts.cmpSound]) {
+    if (!c) continue;
+    c.options.scales.x.min = from;
+    c.options.scales.x.max = to;
+    c.update("none");
+  }
+  $("#to-now").hidden = state.endOffset < 60_000;
+}
+
+// Once the moving stops: load older data if needed and redraw from the right source.
+let settleTimer;
+function settleRange() {
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(async () => {
+    await loadRange();
+    if (state.endOffset > maxOffset()) setOffset(maxOffset());  // the 7 days may end sooner
+    renderDetail();
+  }, 250);
+}
+
+function attachPan(canvas) {
+  const box = canvas.parentElement;
+  box.classList.add("pannable");
+  const msPerPx = () => {
+    const c = Chart.getChart(canvas);
+    const width = c && c.chartArea ? c.chartArea.right - c.chartArea.left : box.clientWidth;
+    return (state.hours * 3_600_000) / Math.max(1, width);
+  };
+  box.addEventListener("wheel", (event) => {
+    const dx = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.shiftKey ? event.deltaY : 0;
+    if (!dx) return;  // up and down scroll the panel as usual
+    event.preventDefault();
+    hideReadouts();
+    setOffset(state.endOffset - dx * msPerPx());
+    settleRange();
+  }, { passive: false });
+  let swallow = false;  // the click that ends a drag should not pop up a readout
+  box.addEventListener("click", (event) => {
+    if (swallow) { swallow = false; event.stopPropagation(); }
+  }, true);
+  box.addEventListener("pointerdown", (down) => {
+    if (down.button > 0) return;
+    swallow = false;
+    const startX = down.clientX, startY = down.clientY, startOffset = state.endOffset, scale = msPerPx();
+    let panning = false;
+    const move = (event) => {
+      if (event.pointerId !== down.pointerId) return;
+      const dx = event.clientX - startX;
+      if (!panning) {
+        if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(event.clientY - startY)) return;
+        panning = true;
+        state.panning = true;
+        box.classList.add("panning");
+        hideReadouts();
+      }
+      setOffset(startOffset + dx * scale);  // drag right to go back in time
+    };
+    const up = (event) => {
+      if (event.pointerId !== down.pointerId) return;
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      if (!panning) return;
+      state.panning = false;
+      box.classList.remove("panning");
+      swallow = event.type === "pointerup";
+      settleRange();
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+  });
+}
+
 function renderCompare() {
   $("#cmp-legend").replaceChildren(...state.devices.map((d, i) =>
     el("li", {}, [el("span", { class: "who", style: `background: var(${spotColor(i)})` }), placeName(d)])));
-  const from = Date.now() - state.hours * 3_600_000;
+  const { from, to } = viewRange();
 
   // Busyness percent. A spot with no calibration yet has no line.
   charts.cmpNear.data.datasets = state.devices.map((d, i) =>
-    compareDataset(d, i, comparePoints(d, from, (r) => percentFull(r, d.calibration)), { fill: "origin", alpha: 0.10 }));
+    compareDataset(d, i, comparePoints(d, (r) => percentFull(r, d.calibration)), { fill: "origin", alpha: 0.10 }));
   charts.cmpNear.options.scales.y.max = 100;
 
   // Sound: per spot, a translucent band from background up to average. The
   // average line fills down to the spot's background line (the next dataset).
   charts.cmpSound.data.datasets = state.devices.flatMap((d, i) => [
-    compareDataset(d, i, comparePoints(d, from, (r) => r.sound && r.sound.avg_dbfs),
+    compareDataset(d, i, comparePoints(d, (r) => r.sound && r.sound.avg_dbfs),
       { fill: "+1", alpha: 0.18, digits: 1, label: `${placeName(d)}, average` }),
-    compareDataset(d, i, comparePoints(d, from, (r) => r.sound && r.sound.background_dbfs),
+    compareDataset(d, i, comparePoints(d, (r) => r.sound && r.sound.background_dbfs),
       { fill: false, alpha: 0, digits: 1, label: `${placeName(d)}, background`, unlabeled: true, width: 1, lineAlpha: 0.5 }),
   ]);
 
   for (const chart of [charts.cmpNear, charts.cmpSound]) {
     chart.options.scales.x.min = from;
-    chart.options.scales.x.max = Date.now();
+    chart.options.scales.x.max = to;
     chart.update();
   }
 }
@@ -1335,19 +1468,18 @@ function renderDetail() {
     stat("Noise", info.sound.current == null ? "No data" : info.sound.label.replace(" than usual", "")),
   );
 
-  const source = state.hours > BASELINE_H ? state.week[d.device_id] || [] : state.readings[d.device_id] || [];
-  const from = Date.now() - state.hours * 3_600_000;
-  const shown = validOf(source).filter((r) => r.ts >= from);
+  const { from, to } = viewRange();
+  const shown = validOf(sourceFor(d));  // all loaded, so dragging only moves the window
   const gap = 3 * (latest.interval_s || 120) * 1000;
   for (const c of [charts.busy, charts.bands, charts.sound]) {
     c.options.scales.x.min = from;
-    c.options.scales.x.max = Date.now();
+    c.options.scales.x.max = to;
   }
   // A spot that is not calibrated yet has no busyness to draw.
   const calibrated = Boolean(d.calibration && d.calibration.status === "ready");
   $("#busy-block").hidden = !calibrated;
   charts.busy.data.datasets = calibrated ? [compareDataset(d, state.devices.indexOf(d),
-    comparePoints(d, from, (r) => percentFull(r, d.calibration)),
+    comparePoints(d, (r) => percentFull(r, d.calibration)),
     { fill: "origin", alpha: 0.16, label: "Busyness (%)", unlabeled: true })] : [];
   charts.busy.options.scales.y.max = 100;
   charts.busy.update();
@@ -1393,7 +1525,7 @@ function renderHealth() {
   const body = $("#health tbody");
   body.replaceChildren();
   for (const d of state.devices) {
-    const all = state.readings[d.device_id] || [];
+    const all = (state.readings[d.device_id] || []).filter((r) => !r.imputed);  // what the board actually sent
     const gaps = gapStats(all);
     const failures = failuresInWindow(all);
     const invalid = all.filter((r) => !r.valid).length;
@@ -1618,7 +1750,7 @@ async function selectSpot(deviceId) {
   if (isPhone()) setSheet("charts");  // before fitting, so the spots land above the sheet
   fitSpots(true);  // any spot brings the map back to the view of all spots
   history.replaceState(null, "", `#spot=${encodeURIComponent(deviceId)}`);
-  if (state.hours > BASELINE_H) await loadWeek(deviceId).catch(() => {});
+  await loadRange();
   renderCards();
   renderDetail();
   renderMap();
@@ -1671,6 +1803,8 @@ function start() {
   registerHoverMode();
   buildCharts();
   $("#back").addEventListener("click", showAll);
+  $("#to-now").addEventListener("click", () => { setOffset(0); settleRange(); });
+  for (const id of ["#chart-busy", "#chart-bands", "#chart-sound", "#chart-cmp-near", "#chart-cmp-sound"]) attachPan($(id));
   // Phones: the spot list sheet expands from its grip, and the charts have their own sheet.
   $("#sheet-grip").addEventListener("click", () => {
     setBoardSize(boardSize() === "peek" ? "expanded" : "peek");
@@ -1736,12 +1870,9 @@ function start() {
         other.setAttribute("aria-pressed", String(other === button));
       }
       placeThumbs();
-      if (state.hours > BASELINE_H) {
-        $("#status").textContent = "Loading 7 days…";
-        const ids = state.detailOpen ? [state.selected] : state.devices.map((d) => d.device_id);
-        await Promise.all(ids.map((id) => loadWeek(id).catch(() => {})));
-        $("#status").textContent = "Busyness right now";
-      }
+      state.endOffset = Math.min(state.endOffset, maxOffset());
+      $("#to-now").hidden = state.endOffset < 60_000;
+      await loadRange();
       renderDetail();
     });
   }

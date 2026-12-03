@@ -230,6 +230,10 @@ button, .button, select, input { font: inherit; color: inherit; }
 .back { border: 0; background: var(--fill); border-radius: 999px; color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 6px 12px 6px 8px; }
 .back:hover { background: var(--fill-2); }
 .back[hidden] { display: none; }
+.back.now { padding: 6px 8px 6px 12px; }
+/* Time charts move sideways: drag, swipe, or scroll sideways. Up and down still scroll the panel. */
+.chart.pannable { touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
+.chart.pannable.panning { cursor: grabbing; }
 .drawer-bar .segmented { margin-left: auto; }
 .drawer-body { display: grid; gap: 14px; align-content: start; }
 .view { display: grid; gap: 18px; }
