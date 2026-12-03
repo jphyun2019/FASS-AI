@@ -93,6 +93,14 @@ def test_brownouts_invalid_overflow_and_excluded_times_are_left_out():
     assert kept[0]["ts"] == readings[7]["ts"] and len(kept) == len(readings) - 7
 
 
+def test_estimated_readings_are_left_out():
+    readings = day((2026, 12, 3))
+    for r in readings[:10]:
+        r["imputed"] = True
+    kept = cal.usable(readings)
+    assert kept[0]["ts"] == readings[10]["ts"] and len(kept) == len(readings) - 10
+
+
 def test_excluding_the_event_changes_the_max():
     window = [{"from": local(2026, 12, 3, 19), "to": local(2026, 12, 3, 22)}]
     result = cal.calibrate(day((2026, 12, 3)), 4, window)

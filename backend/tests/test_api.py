@@ -89,6 +89,7 @@ def test_csv_all_devices_and_one_device(backend, post_reading, call_api, sample)
     assert first["device_id"] == DEVICE and first["ble.total"] == "42"
     assert first["sound.avg_dbfs"] == "-41.2" and first["ble.overflow"] == "false"
     assert first["valid"] == "true" and first["time_utc"].endswith("Z")
+    assert first["imputed"] == "false"
 
     status, text = call_api("GET /v1/readings.csv", query={"device_id": "xiao-ffffff"})
     assert len(list(csv.DictReader(io.StringIO(text)))) == 2

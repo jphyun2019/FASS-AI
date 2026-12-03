@@ -18,7 +18,7 @@ META_CALIBRATION = ("max_people", "max_percent", "exclude")  # inputs to common/
 MAX_EXCLUDE = 20
 
 CSV_COLUMNS = [
-    "device_id", "ts", "time_utc", "received_at", "valid", "flags", "fw", "seq", "age_s", "interval_s",
+    "device_id", "ts", "time_utc", "received_at", "valid", "imputed", "flags", "fw", "seq", "age_s", "interval_s",
     "ble.scan_ms", "ble.total", "ble.strong", "ble.random_addr", "ble.rssi_threshold", "ble.overflow",
     "ble.rssi_edges", "ble.rssi_counts",
     "sound.sample_ms", "sound.avg_dbfs", "sound.background_dbfs", "sound.peak_dbfs", "sound.std_db",
@@ -131,6 +131,8 @@ def _csv_cell(reading, column):
         value = value.get(part) if isinstance(value, dict) else None
     if column == "flags":
         return ";".join(value or [])
+    if column == "imputed":  # only estimated readings carry it
+        return "true" if value else "false"
     if isinstance(value, list):  # rssi_edges / rssi_counts: "-40;-45;..."
         return ";".join(str(v) for v in value)
     if isinstance(value, bool):

@@ -52,11 +52,12 @@ def weighted(net, w):
 
 
 def usable(readings, exclude=()):
-    """Readings that may set a min or max, oldest first: valid, complete, not
-    from a brownout, outside the excluded times, and on the newest bin edges."""
+    """Readings that may set a min or max, oldest first: real (not estimated by
+    scripts/fill_gap.py), valid, complete, not from a brownout, outside the
+    excluded times, and on the newest bin edges."""
     kept = [
         r for r in readings
-        if r.get("valid") and not r["ble"]["overflow"] and r["sys"].get("boot") != "brownout"
+        if r.get("valid") and not r.get("imputed") and not r["ble"]["overflow"] and r["sys"].get("boot") != "brownout"
         and r["ble"].get("rssi_edges")
         and len(r["ble"].get("rssi_counts") or []) == len(r["ble"]["rssi_edges"]) + 1
         and not any(x["from"] <= r["ts"] < x["to"] for x in exclude)
