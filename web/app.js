@@ -937,7 +937,8 @@ const directLabels = {
     });
     if (!ends.length) return;
     ends.sort((a, b) => a.y - b.y);
-    const gap = 15, top = chartArea.top + 6, bottom = chartArea.bottom - 6;
+    // Below the corner "Now" button while the chart is moved back in time.
+    const gap = 15, top = chartArea.top + 6 + (state.endOffset >= 60_000 ? 24 : 0), bottom = chartArea.bottom - 6;
     const pos = ends.map((e) => Math.min(Math.max(e.y, top), bottom));
     for (let i = 1; i < pos.length; i++) if (pos[i] - pos[i - 1] < gap) pos[i] = pos[i - 1] + gap;
     const over = pos[pos.length - 1] - bottom;
@@ -1340,7 +1341,11 @@ function setOffset(ms) {
     c.options.scales.x.max = to;
     c.update("none");
   }
-  $("#to-now").hidden = state.endOffset < 60_000;
+  syncNow();
+}
+
+function syncNow() {
+  for (const button of document.querySelectorAll(".to-now")) button.hidden = state.endOffset < 60_000;
 }
 
 // Once the moving stops: load older data if needed and redraw from the right source.
@@ -1354,9 +1359,34 @@ function settleRange() {
   }, 250);
 }
 
+// A small ">" icon, built node by node (no innerHTML).
+function svgChevron() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  for (const [k, v] of Object.entries({ d: "M7.5 4.5L13 10l-5.5 5.5", fill: "none", stroke: "currentColor",
+    "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" })) path.setAttribute(k, v);
+  svg.append(path);
+  return svg;
+}
+
 function attachPan(canvas) {
   const box = canvas.parentElement;
   box.classList.add("pannable");
+  const now = el("button", { type: "button", class: "to-now", "aria-label": "Back to now", hidden: "" }, [
+    "Now",
+    svgChevron(),
+  ]);
+  now.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setOffset(0);
+    settleRange();
+  });
+  box.append(now);
   const msPerPx = () => {
     const c = Chart.getChart(canvas);
     const width = c && c.chartArea ? c.chartArea.right - c.chartArea.left : box.clientWidth;
@@ -1375,7 +1405,7 @@ function attachPan(canvas) {
     if (swallow) { swallow = false; event.stopPropagation(); }
   }, true);
   box.addEventListener("pointerdown", (down) => {
-    if (down.button > 0) return;
+    if (down.button > 0 || down.target.closest(".to-now")) return;
     swallow = false;
     const startX = down.clientX, startY = down.clientY, startOffset = state.endOffset, scale = msPerPx();
     let panning = false;
@@ -1803,7 +1833,6 @@ function start() {
   registerHoverMode();
   buildCharts();
   $("#back").addEventListener("click", showAll);
-  $("#to-now").addEventListener("click", () => { setOffset(0); settleRange(); });
   for (const id of ["#chart-busy", "#chart-bands", "#chart-sound", "#chart-cmp-near", "#chart-cmp-sound"]) attachPan($(id));
   // Phones: the spot list sheet expands from its grip, and the charts have their own sheet.
   $("#sheet-grip").addEventListener("click", () => {
@@ -1871,7 +1900,7 @@ function start() {
       }
       placeThumbs();
       state.endOffset = Math.min(state.endOffset, maxOffset());
-      $("#to-now").hidden = state.endOffset < 60_000;
+      syncNow();
       await loadRange();
       renderDetail();
     });

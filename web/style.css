@@ -230,7 +230,15 @@ button, .button, select, input { font: inherit; color: inherit; }
 .back { border: 0; background: var(--fill); border-radius: 999px; color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 6px 12px 6px 8px; }
 .back:hover { background: var(--fill-2); }
 .back[hidden] { display: none; }
-.back.now { padding: 6px 8px 6px 12px; }
+/* "Now": in the corner of each time chart once it has been moved back. */
+.to-now {
+  position: absolute; top: 0; right: 0; z-index: 1;
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px 6px 3px 10px;
+  border: 0; border-radius: 999px; cursor: pointer; font: inherit; font-size: 12px; font-weight: 500;
+  color: var(--ink); background: var(--thumb);
+  box-shadow: inset 0 1px 0 var(--glass-shine), 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+.to-now[hidden] { display: none; }
 /* Time charts move sideways: drag, swipe, or scroll sideways. Up and down still scroll the panel. */
 .chart.pannable { touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
 .chart.pannable.panning { cursor: grabbing; }
