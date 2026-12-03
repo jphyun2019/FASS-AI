@@ -3,16 +3,20 @@ readings, marked `imputed: true` and flagged "imputed" so the site, the CSV
 and calibration can tell them from real ones. Calibration ignores them.
 
 How a missing reading at time t is estimated:
-  1. The same spot 24 hours earlier: the median of its real readings within
-     10 minutes of t - 24 h, per signal bin and per sound value. The median
-     drops one-off spikes; excluded times (the spot's `exclude`) are skipped.
+  1. The same spot a day away: the median of its real readings within 10
+     minutes of t - 24 h and of t + 24 h (whichever exist), per signal bin and
+     per sound value. The median drops one-off spikes; excluded times (the
+     spot's `exclude`) and other estimates are skipped.
   2. Only the part above the spot's night baseline is scaled, so the estimate
      meets the real readings at both ends of the gap: the scale runs from
      (real / reference) at the start to the same ratio at the end, measured
      the way busyness is (devices weighted by the spot's cutoff).
-  3. Where the day before has nothing usable, the estimate runs from the last
-     value to the next one along the shape the other spots followed over the
-     same hours the day before (or a straight line if none can say).
+  3. Where neither day has anything usable, the estimate runs from the last
+     value to the next one along the shape the other spots' real readings took
+     over those same hours (or a day away; a straight line if none can say).
+
+A gap is time with no stored reading of any kind: readings a board sent while
+browning out are kept as they are, though only clean ones feed the estimates.
 
 Usage:
   fill_gap.py FROM TO [--device ID ...] [--out FILE]      dry run: estimate, summarize, save
@@ -83,6 +87,7 @@ class Spot:
         cal = device["calibration"]
         self.device, self.id = device, device["device_id"]
         self.edges, self.base = cal["edges"], cal["baseline"]
+        self.stored = readings          # everything, to find where nothing was sent
         self.readings = real(readings, self.edges)
         self.exclude = device.get("exclude") or []
         # Busyness weighting, so the ends match in busyness; all devices if not calibrated.
@@ -97,29 +102,37 @@ class Spot:
         share = statistics.median(r["ble"]["random_addr"] / r["ble"]["total"] if r["ble"]["total"] else 0 for r in rs)
         return {"excess": median_vec([self.excess(r["ble"]["rssi_counts"]) for r in rs]), "sound": sound, "share": share}
 
-    def reference(self, t):
-        """The spot 24 h before t, or None if it has too little there."""
-        lo, hi = t - DAY_MS - REF_HALF_WINDOW_MS, t - DAY_MS + REF_HALF_WINDOW_MS
-        rs = [r for r in self.readings if lo <= r["ts"] <= hi
+    def around(self, t, shifts):
+        """The spot near t + each shift, or None if it has too little there."""
+        rs = [r for r in self.readings
+              if any(abs(r["ts"] - (t + shift)) <= REF_HALF_WINDOW_MS for shift in shifts)
               and not any(x["from"] <= r["ts"] < x["to"] for x in self.exclude)]
         return self.summary(rs) if len(rs) >= MIN_REF_READINGS else None
 
+    def reference(self, t):
+        """The spot a day before and a day after t."""
+        return self.around(t, (-DAY_MS, DAY_MS))
+
     def gaps(self, start, end):
-        rs = self.readings
+        rs = self.stored
         return [(a, b) for a, b in zip(rs, rs[1:])
                 if b["ts"] - a["ts"] > MIN_GAP_MS and a["ts"] < end and b["ts"] > start]
 
 
 def shape(spots, me, t_left, t_right, times):
-    """0..1 at each time: how far the other spots had moved from their value at
-    t_left toward their value at t_right, 24 h earlier. A straight line if no
-    other spot covers those hours or moved enough to say."""
+    """0..1 at each time: how far the other spots moved from their value at
+    t_left toward their value at t_right over the same hours (or, failing
+    that, a day away). A straight line if no other spot covers those hours or
+    moved enough to say."""
     curves = []
     for s in spots:
         if s is me:
             continue
-        refs = [s.reference(t) for t in [t_left, *times, t_right]]
-        if any(r is None for r in refs):
+        for shifts in ((0,), (-DAY_MS, DAY_MS)):
+            refs = [s.around(t, shifts) for t in [t_left, *times, t_right]]
+            if all(r is not None for r in refs):
+                break
+        else:
             continue
         totals = [sum(r["excess"]) for r in refs]
         span = totals[-1] - totals[0]
@@ -169,7 +182,7 @@ def estimate(spot, spots, a, b):
                 out[k] = {"excess": [e * s for e in ref["excess"]],
                           "sound": {**{x: ref["sound"][x] + d for x in SOUND_KEYS[:3]}, "std_db": ref["sound"]["std_db"]},
                           "share": ref["share"]}
-            notes.append(f"{fmt(times[i])}-{fmt(times[j - 1])} from the day before (scale {s0:.2f} to {s1:.2f})")
+            notes.append(f"{fmt(times[i])}-{fmt(times[j - 1])} from a day away (scale {s0:.2f} to {s1:.2f})")
         else:
             left = pre if i == 0 else out[i - 1]
             right = post if j == len(times) else None
@@ -245,7 +258,7 @@ def main():
             print(f"{d.get('location')}: removed {len(gone)} imputed readings")
         return
 
-    spots = [Spot(d, readings_for(d["device_id"], start - DAY_MS - 3_600_000, end + 3_600_000)) for d in devices]
+    spots = [Spot(d, readings_for(d["device_id"], start - DAY_MS - 3_600_000, end + DAY_MS + 3_600_000)) for d in devices]
     everything = []
     for spot in spots:
         if args.device and spot.id not in args.device:
