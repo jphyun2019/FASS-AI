@@ -1,92 +1,108 @@
-# FASS-AI
-Duke CS/ECE 655 Full-Stack-IoT Project
+# FASS-AI: how busy are campus study spots?
 
-Campus occupancy from BLE device counts and sound levels. Phase 1 design and
-plan: [docs/design.md](docs/design.md).
+Duke ECE 655 (Full-Stack IoT) project. Small sensors in study spots count
+nearby Bluetooth devices and measure sound. A serverless AWS backend turns
+the counts into a busyness percentage, and a website shows every spot on a
+live map.
 
-- Test website: https://fass-ai-webbucket-t0ksgbc8bhna.s3.us-east-1.amazonaws.com/index.html
-- API: https://ahkyaf9fl7.execute-api.us-east-1.amazonaws.com (endpoints in design.md section 7)
+**Live site:** https://fass-ai-webbucket-t0ksgbc8bhna.s3.us-east-1.amazonaws.com/index.html
+
+## How it works
+
+```text
+ESP32-S3 sensor ──HTTPS──▶ API Gateway ──▶ Lambda ingest ──▶ DynamoDB
+ (BLE scan + mic,                         Lambda api    ◀──┘   ▲
+  every 2–5 min)          website (S3) ◀─ GET /v1/...          │
+                                          Lambda calibrate (hourly)
+```
+
+1. **Sensor** (Seeed XIAO ESP32S3 Sense on a LiPo battery): wakes, scans
+   Bluetooth for 10 s, samples the microphone, uploads one JSON reading,
+   then deep-sleeps. It sends counts per signal-strength bin, never device
+   addresses. Readings that fail to upload are kept in RTC memory and resent.
+2. **Backend** (AWS SAM): `ingest` checks the API key and payload and stores
+   it. `api` serves readings, devices and CSV. `calibrate` runs hourly: it
+   subtracts each spot's quietest hour at night, then fits a signal cutoff so
+   the busiest time seen matches the spot's capacity.
+3. **Website** (plain HTML/CSS/JS, MapLibre, Chart.js): a map with one pin per
+   spot, busyness levels (Empty to Packed), and charts of busyness, sound and
+   devices by distance. Team tools show sensor health and calibration.
+
+The full design, payload contract and API reference are in
+[docs/design.md](docs/design.md).
+
+## Repository layout
+
+```text
+firmware/             PlatformIO project for the sensor
+  include/config.h      interval, scan length, signal bins (all settings)
+  include/secrets.example.h  template for the git-ignored secrets.h
+  src/main.cpp          wake → scan → upload → sleep cycle
+  src/ble_scan.cpp, sound.cpp, features.cpp, uploader.cpp, rtc_store.cpp
+  test/                 unit tests for features.cpp (run natively)
+backend/
+  template.yaml         AWS SAM stack: API, Lambdas, tables, website bucket
+  src/ingest/ api/ calibrate/   Lambda handlers
+  src/common/           storage, schema checks, calibration math
+  scripts/              set_location.py, simulate_devices.py, fill_gap.py
+  tests/                pytest suite (DynamoDB mocked with moto)
+web/                  the website (index.html, app.js, style.css) and its tests
+docs/                 design.md, payload.schema.json, sample_payload.json
+scripts/              deploy.sh (backend + website), flash.sh (one sensor)
+```
 
 ## Setup
+
+**Requirements:** Python 3.11+, Node 18+ (website tests), the AWS CLI with
+credentials, the SAM CLI, and PlatformIO for the firmware
+(`brew install aws-sam-cli platformio`).
 
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements-dev.txt
-cp .env.example .env    # then fill in both keys; .env is git-ignored
+cp .env.example .env        # fill in DEVICE_API_KEY and ADMIN_API_KEY (openssl rand -hex 24)
 ```
 
-Deploying also needs the AWS CLI with credentials and the SAM CLI
-(`brew install aws-sam-cli`).
-
-## Tests
-
-```sh
-.venv/bin/pytest backend/tests   # backend handlers and the payload contract
-node --test web/                 # website helpers
-```
-
-## Deploy
+**Deploy the backend and website** (creates the `fass-ai` stack in
+`us-east-1` and prints the API and website URLs):
 
 ```sh
 ./scripts/deploy.sh
 ```
 
-Builds and deploys the `fass-ai` stack to `us-east-1` (API, Lambdas, tables,
-website bucket), uploads `web/`, and prints both URLs. It creates or changes
-AWS resources.
+If your API URL differs, set `API_BASE` at the top of `web/app.js` and
+deploy again.
 
-## Simulate devices
-
-```sh
-set -a; . ./.env; set +a
-python3 backend/scripts/simulate_devices.py \
-  --url https://ahkyaf9fl7.execute-api.us-east-1.amazonaws.com --interval 10
-```
-
-Posts fake readings for five devices until stopped with Ctrl-C.
-
-## Firmware
-
-Needs PlatformIO (`brew install platformio`). Board: Seeed XIAO ESP32S3
-Sense. All settings are in `firmware/include/config.h`. The network and
-device API key go in `firmware/include/secrets.h`, which is git-ignored: copy
-`secrets.example.h` and fill in `API_URL` and `DEVICE_API_KEY` (the same key
-as in `.env`).
+**Flash a sensor:** copy `firmware/include/secrets.example.h` to
+`secrets.h` and fill in WiFi, `API_URL` and `DEVICE_API_KEY`. Plug the board
+in, hold BOOT, tap RESET, release BOOT, then:
 
 ```sh
-cd firmware
-pio test -e native                      # unit tests for src/features.cpp
-pio run -e prod -t upload               # what the modules run
-pio run -e dev -t upload && pio device monitor
-pio run -e retrytest -t upload          # retry buffer check, see below
-pio run -e sleeptest -t upload          # battery check, see below
+./scripts/flash.sh          # production build; prints the device ID and WiFi MAC
 ```
 
-The `prod` build takes one reading per wake: a 10 second BLE scan and sound
-sample, then an upload over WiFi, then deep sleep for the rest of the 5
-minutes. It prints nothing. Readings that fail to upload wait in RTC memory
-(up to 8) and go out on the next successful wake with their `age_s`.
+Press RESET to start it. The device registers itself on its first upload.
+Give it a place on the map with `backend/scripts/set_location.py` (needs
+`ADMIN_API_KEY`) or the website's Team tools.
 
-The `dev` build takes one reading a minute: a 10 second BLE scan and sound
-sample, then an upload over WiFi. It prints the counts, sound levels, the
-upload result, and a bar graph of Bluetooth signal strength. To read a board's WiFi MAC (for DukeReg)
-without flashing it: `pio pkg exec -p tool-esptool -- esptool read-mac`.
+**No hardware?** `backend/scripts/simulate_devices.py` posts fake readings in
+the real format.
 
-The `retrytest` build is `prod` with a 60 second interval whose first three
-uploads after power-up are skipped on purpose. On the fourth wake all four
-readings should reach the server, 60 seconds apart, with `age_s` of about
-180, 120, 60, and 0.
+## Tests
 
-The `sleeptest` build checks that the battery module keeps the board powered
-through deep sleep. The board wakes every 60 seconds and blinks once. Each
-power-up or reset starts a new run. After 30 minutes on battery, connect USB
-and open `pio device monitor`. For 15 seconds after power-up it prints the
-wake count of the last five runs, newest first. The battery run is the first
-of the earlier runs. Pressing RESET adds a run but keeps the earlier counts.
+```sh
+.venv/bin/pytest backend/tests        # handlers, payload contract, calibration
+node --test web/                       # website helpers
+cd firmware && pio test -e native      # features.cpp
+```
 
-To flash a module, put it in download mode (plug it into this computer, hold
-B, tap R, release B), run `./scripts/flash.sh`, then press R to start it. The
-script prints the device ID and the WiFi MAC to register on DukeReg.
+## Notes
 
-A board in deep sleep will not accept a flash. Hold BOOT while plugging it
-in, or hold BOOT, press and release RESET, then release BOOT.
+- **Privacy:** Bluetooth addresses never leave the sensor; only counts are
+  uploaded, and ingest rejects anything that looks like a MAC address.
+- **Secrets:** `.env` and `firmware/include/secrets.h` are git-ignored.
+- **Gaps:** `backend/scripts/fill_gap.py` can fill stretches when a sensor
+  was off with estimates from nearby days. Those readings are marked
+  `imputed: true` (a CSV column), and calibration ignores them.
+- **Battery:** at a 2-minute interval a 1,200 mAh cell lasts about half a
+  day; see design.md section 4.
